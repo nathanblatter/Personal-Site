@@ -2,7 +2,7 @@
 
 **The sole purpose of nathanblatter.com is to help Nathan with recruiting and landing jobs and consulting opportunities.**
 
-Every public-facing feature must plausibly move a recruiter, hiring manager, or consulting lead toward contacting/hiring Nathan — kill vanity features that don't aid landing work. Exemptions: the repo also carries internal riders that serve other purposes — the KPI subsystem is explicitly protected, and the Journal subsystem is its own project (vision: Nathan's printed book this year, then productize) and will eventually be extracted into its own repo.
+Every public-facing feature must plausibly move a recruiter, hiring manager, or consulting lead toward contacting/hiring Nathan — kill vanity features that don't aid landing work. Exemptions: the repo also carries internal riders that serve other purposes — the KPI subsystem is explicitly protected, and the Journal subsystem is its own project (vision: Nathan's printed book this year, then productize) and will eventually be extracted into its own repo. The **Food log** (`backend/app/routers/food.py`, flightdeck `food-tracker`) is a third internal rider: Nathan's MyFitnessPal replacement, driven by phone Shortcuts.
 
 # Best practices (follow these on every change)
 
@@ -95,6 +95,16 @@ API version pinned to `2026-11-18.endive`, no SDK) + two routes in `routers/crm.
   `iguide_61VpGeV1VEYw7Ao6X41KFRLWSAwae`. Test sandbox: `acct_1Uey4JKFRLWSAwae`.
 - Local end-to-end: `stripe listen --forward-to localhost:8000/api/v1/crm/stripe/webhook` gives a
   test `whsec_`; pay with card 4242 4242 4242 4242.
+
+# Food log (phone Shortcuts)
+
+`backend/app/routers/food.py`, mounted at `/api/food`, with the same `X-API-KEY` (`HEALTH_INGEST_API_KEY`) as the health Shortcuts. The table is `food_log` in the KPI database and is created at startup.
+- `POST /log {text, meal?}`: an LLM splits free text into items with kcal and macros. `FOOD_PROVIDER=claude|ollama` (default claude, `FOOD_MODEL=claude-haiku-5-5`, about $0.001 per log).
+- `POST /barcode {barcode, servings?}`: looks the barcode up in Open Food Facts (free).
+- `GET /today` returns today's totals. `DELETE /last` undoes the most recent log.
+- Every response has a `summary` string that the Shortcut shows as-is. Goals come from `FOOD_GOAL_KCAL` and `FOOD_GOAL_PROTEIN_G`.
+- The phone Shortcuts are Log Food, Scan Food, Food Today and Undo Food. The generator is `scripts/food_shortcuts.py`.
+- Verify: `pytest -q tests/test_food.py`.
 
 # Repo location
 
