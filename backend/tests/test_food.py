@@ -1,6 +1,6 @@
 """Food log: pure parsing/summary helpers plus the routes with the DB and estimator stubbed."""
 
-from datetime import time
+from datetime import datetime, time, timezone, timedelta
 from decimal import Decimal
 
 import pytest
@@ -78,17 +78,46 @@ def test_summaries():
     assert "Eggs (2): 180 kcal" in food.logged_summary(rows, day)
 
 
+# --- phone timestamps ----------------------------------------------------------
+
+SERVER_NOW = datetime(2026, 11, 29, 0, 5, tzinfo=timezone(timedelta(hours=-7)))  # MST
+
+
+def test_client_time_keeps_phone_offset_for_the_day():
+    at = food.parse_client_time("2026-11-28T23:05:00-08:00", SERVER_NOW)
+    assert at.date().isoformat() == "2026-11-28"  # Pacific night, not Mountain tomorrow
+    assert food.infer_meal(at.time()) == "dinner"
+
+
+def test_client_time_fallbacks_and_repairs():
+    assert food.parse_client_time(None, SERVER_NOW) is SERVER_NOW
+    assert food.parse_client_time("", SERVER_NOW) is SERVER_NOW
+    z = food.parse_client_time("2026-11-29T07:05:00Z", SERVER_NOW)
+    assert z.utcoffset() == timedelta(0)
+    plus = food.parse_client_time("2026-11-29T12:35:00 05:30", SERVER_NOW)  # '+' lost in a query
+    assert plus.utcoffset() == timedelta(hours=5, minutes=30)
+    naive = food.parse_client_time("2026-11-29T00:01:00", SERVER_NOW)
+    assert naive.tzinfo is not None
+
+
+def test_client_time_rejects_garbage_and_skew():
+    from fastapi import HTTPException
+    for bad in ("yesterday-ish", "2026-11-01T12:00:00-07:00"):
+        with pytest.raises(HTTPException):
+            food.parse_client_time(bad, SERVER_NOW)
+
+
 # --- routes ------------------------------------------------------------------
 
 @pytest.fixture
 def client(monkeypatch):
     store: list[dict] = []
 
-    async def fake_insert(items, meal, raw, barcode):
-        store.extend({**i, "meal": meal, "id": len(store) + 1} for i in items)
+    async def fake_insert(items, meal, raw, barcode, at):
+        store.extend({**i, "meal": meal, "id": len(store) + 1, "at": at} for i in items)
 
     async def fake_rows(day):
-        return list(store)
+        return [r for r in store if r["at"].date() == day]
 
     async def fake_estimate(text):
         return [food.normalize_item({"name": "Banana", "calories": 105, "carbs_g": 27}, "claude")]
@@ -126,3 +155,15 @@ def test_log_no_food_is_422(client, monkeypatch):
     monkeypatch.setattr(food, "estimate", none)
     r = client.post("/api/food/log", json={"text": "hello"}, headers={"X-API-KEY": "k"})
     assert r.status_code == 422
+
+
+def test_phone_day_is_used_end_to_end(client, monkeypatch):
+    monkeypatch.setattr(food, "_now_local", lambda: SERVER_NOW)
+    h = {"X-API-KEY": "k"}
+    r = client.post("/api/food/log", headers=h,
+                    json={"text": "chips", "at": "2026-11-28T23:05:00-08:00"}).json()
+    assert (r["date"], r["meal"]) == ("2026-11-28", "dinner")
+    # Server's own "today" (Nov 29 MST) is empty; the phone's Nov 28 has the chips.
+    assert client.get("/api/food/today", headers=h).json()["totals"]["calories"] == 0
+    t = client.get("/api/food/today", headers=h, params={"at": "2026-11-28T23:06:00-08:00"}).json()
+    assert t["totals"]["calories"] == 105

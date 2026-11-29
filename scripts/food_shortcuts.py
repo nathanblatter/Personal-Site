@@ -8,6 +8,10 @@
 The key is never committed: it is read from the environment and baked into the
 generated files only. Each Shortcut shows the endpoint's `summary` (on success) or
 `detail` (on error), so Siri reads back the result either way.
+
+Every request carries `at` = the phone's Current Date as ISO 8601 with its UTC offset;
+the server derives the food day from that, so the phone's timezone wins. Log Food and
+Scan Food also ask which meal it was.
 """
 
 import os
@@ -59,8 +63,25 @@ def _action(ident: str, **params) -> tuple[dict, str]:
             "WFWorkflowActionParameters": {"UUID": uid, **params}}, uid
 
 
-def _request(key: str, method: str, path: str, body: dict | None = None) -> tuple[dict, str]:
-    params = {"ShowHeaders": True, "WFHTTPMethod": method, "WFURL": f"{BASE}{path}",
+def _timestamp() -> tuple[list[dict], tuple[str, str]]:
+    """Current Date -> ISO 8601 with time + offset. Returns (actions, output ref)."""
+    now, now_uid = _action("date", WFDateActionMode="Current Date")
+    fmt, fmt_uid = _action("format.date", WFDateFormatStyle="ISO 8601", WFISO8601IncludeTime=True,
+                           WFDate=_text(("Date", now_uid)))
+    return [now, fmt], ("Formatted Date", fmt_uid)
+
+
+def _pick_meal() -> tuple[list[dict], tuple[str, str]]:
+    items, items_uid = _action("list", WFItems=["Breakfast", "Lunch", "Dinner", "Snack"])
+    pick, pick_uid = _action("choosefromlist", WFChooseFromListActionPrompt="Which meal?",
+                             WFInput=_attach("List", items_uid))
+    return [items, pick], ("Chosen Item", pick_uid)
+
+
+def _request(key: str, method: str, path, body: dict | None = None) -> tuple[dict, str]:
+    """`path` is a str or a tuple of _text() parts (to splice variables into the URL)."""
+    url = _text(BASE, *path) if isinstance(path, tuple) else f"{BASE}{path}"
+    params = {"ShowHeaders": True, "WFHTTPMethod": method, "WFURL": url,
               "WFHTTPHeaders": _dict({"X-API-KEY": key})}
     if body is not None:
         params["WFJSONValues"] = _dict(body)
@@ -78,29 +99,41 @@ def _show_reply(req_uid: str) -> list[dict]:
 
 def log_food(key: str) -> list[dict]:
     ask, ask_uid = _action("ask", WFInputType="Text", WFAskActionPrompt="What did you eat?")
-    req, req_uid = _request(key, "POST", "/log", {"text": _text(("Provided Input", ask_uid))})
-    return [ask, req, *_show_reply(req_uid)]
+    meal, meal_ref = _pick_meal()
+    ts, ts_ref = _timestamp()
+    req, req_uid = _request(key, "POST", "/log", {
+        "text": _text(("Provided Input", ask_uid)),
+        "meal": _text(meal_ref),
+        "at": _text(ts_ref),
+    })
+    return [ask, *meal, *ts, req, *_show_reply(req_uid)]
 
 
 def scan_food(key: str) -> list[dict]:
     scan, scan_uid = _action("scanbarcode")
     ask, ask_uid = _action("ask", WFInputType="Text", WFAskActionPrompt="How many servings?",
                            WFAskActionDefaultAnswer="1")
+    meal, meal_ref = _pick_meal()
+    ts, ts_ref = _timestamp()
     req, req_uid = _request(key, "POST", "/barcode", {
         "barcode": _text(("QR/Bar Code", scan_uid)),
         "servings": _text(("Provided Input", ask_uid)),
+        "meal": _text(meal_ref),
+        "at": _text(ts_ref),
     })
-    return [scan, ask, req, *_show_reply(req_uid)]
+    return [scan, ask, *meal, *ts, req, *_show_reply(req_uid)]
 
 
 def food_today(key: str) -> list[dict]:
-    req, req_uid = _request(key, "GET", "/today")
-    return [req, *_show_reply(req_uid)]
+    ts, ts_ref = _timestamp()
+    req, req_uid = _request(key, "GET", ("/today?at=", ts_ref))
+    return [*ts, req, *_show_reply(req_uid)]
 
 
 def undo_food(key: str) -> list[dict]:
-    req, req_uid = _request(key, "DELETE", "/last")
-    return [req, *_show_reply(req_uid)]
+    ts, ts_ref = _timestamp()
+    req, req_uid = _request(key, "DELETE", ("/last?at=", ts_ref))
+    return [*ts, req, *_show_reply(req_uid)]
 
 
 SHORTCUTS = {  # name -> (builder, icon color, glyph)

@@ -4,10 +4,15 @@ Internal rider, not part of the recruiting site. The phone talks to it through i
 Shortcuts ("Log Food", "Scan Food", "Food Today", "Undo Food"), authenticated with
 the same X-API-KEY as the other health Shortcuts (HEALTH_INGEST_API_KEY).
 
-    POST   /api/food/log      {"text": "two eggs and toast", "meal"?: "breakfast"}
-    POST   /api/food/barcode  {"barcode": "0123...", "servings"?: 1, "meal"?: ...}
-    GET    /api/food/today    -> today's entries + totals
-    DELETE /api/food/last     -> undo the most recent log (all items it created)
+    POST   /api/food/log      {"text": "two eggs and toast", "meal"?: "breakfast", "at"?: ISO}
+    POST   /api/food/barcode  {"barcode": "0123...", "servings"?: 1, "meal"?: ..., "at"?: ISO}
+    GET    /api/food/today?at=ISO  -> that day's entries + totals
+    DELETE /api/food/last?at=ISO   -> undo the most recent log (all items it created)
+
+`at` is the phone's clock with its UTC offset (Shortcuts "Current Date" formatted ISO
+8601, e.g. 2026-11-28T23:01:00-08:00). The food day is the calendar date in *that*
+offset, so travelling doesn't push a late snack into tomorrow. Without `at` the server
+falls back to its own clock in kpi.LOCAL_TZ.
 
 Free text is turned into per-item nutrition by an LLM (FOOD_PROVIDER=claude|ollama,
 default claude on FOOD_MODEL). Barcodes go to Open Food Facts, which is free and
@@ -25,7 +30,7 @@ import logging
 import os
 import re
 import uuid
-from datetime import date as date_type, datetime, time as time_type
+from datetime import date as date_type, datetime, time as time_type, timedelta
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Optional
 
@@ -47,6 +52,7 @@ GOAL_KCAL = int(os.getenv("FOOD_GOAL_KCAL", "2200"))
 GOAL_PROTEIN_G = int(os.getenv("FOOD_GOAL_PROTEIN_G", "160"))
 
 MEALS = ("breakfast", "lunch", "dinner", "snack")
+MAX_CLOCK_SKEW = timedelta(hours=36)  # reject phone times this far from the server's
 MAX_ITEM_KCAL = 5000  # sanity cap: one LLM hallucination shouldn't wreck a day
 OFF_URL = "https://world.openfoodfacts.org/api/v2/product/{code}.json"
 OFF_FIELDS = "product_name,brands,serving_size,nutriments"
@@ -158,6 +164,30 @@ def off_product_to_item(product: dict, servings: float) -> Optional[dict]:
         "carbs_g": _num(n.get(f"carbohydrates{suffix}")) * s,
         "fat_g": _num(n.get(f"fat{suffix}")) * s,
     }, "openfoodfacts")
+
+
+def parse_client_time(raw: Optional[str], server_now: datetime) -> datetime:
+    """Phone timestamp -> aware datetime in the phone's own offset.
+
+    Naive times are read as kpi.LOCAL_TZ; '+' that arrived as a space in a query
+    string is repaired. Empty -> server_now. Garbage or wild skew -> 400.
+    """
+    if raw is None or not str(raw).strip():
+        return server_now
+    s = str(raw).strip()
+    if "T" in s:  # a '+05:30' offset decoded from a query string arrives as ' 05:30'
+        s = s.replace(" ", "+")
+    if s.endswith("Z"):
+        s = s[:-1] + "+00:00"
+    try:
+        at = datetime.fromisoformat(s)
+    except ValueError:
+        raise HTTPException(status_code=400, detail=f"Bad timestamp: {raw!r}")
+    if at.tzinfo is None:
+        at = at.replace(tzinfo=kpi.LOCAL_TZ)
+    if abs(at - server_now) > MAX_CLOCK_SKEW:
+        raise HTTPException(status_code=400, detail=f"Timestamp {raw!r} is too far from now.")
+    return at
 
 
 def infer_meal(now: time_type) -> str:
@@ -291,8 +321,9 @@ def _now_local() -> datetime:
     return datetime.now(kpi.LOCAL_TZ)
 
 
-async def _insert(items: list[dict], meal: str, raw: str, barcode: Optional[str]) -> None:
-    now = _now_local()
+async def _insert(items: list[dict], meal: str, raw: str, barcode: Optional[str],
+                  at: datetime) -> None:
+    now = at
     batch = uuid.uuid4()
     async with kpi._KPI_POOL.acquire() as conn:
         await conn.executemany(
@@ -323,18 +354,20 @@ def _row_out(r: dict) -> dict:
 class LogRequest(BaseModel):
     text: str = Field(min_length=1, max_length=2000)
     meal: Optional[str] = None
+    at: Optional[str] = None
 
 
 class BarcodeRequest(BaseModel):
     barcode: str = Field(min_length=6, max_length=32)
     servings: float = Field(default=1.0, gt=0, le=50)
     meal: Optional[str] = None
+    at: Optional[str] = None
 
 
-async def _respond_logged(items: list[dict], meal: str) -> dict:
-    rows = await _day_rows(_now_local().date())
+async def _respond_logged(items: list[dict], meal: str, at: datetime) -> dict:
+    rows = await _day_rows(at.date())
     day = totals(rows)
-    return {"status": "ok", "meal": meal, "items": [_row_out(i) for i in items],
+    return {"status": "ok", "date": at.date().isoformat(), "meal": meal, "items": [_row_out(i) for i in items],
             "today": day, "summary": logged_summary(items, day)}
 
 
@@ -346,10 +379,12 @@ async def log_food(body: LogRequest, _: None = Depends(kpi._verify_health_ingest
     items = await estimate(text)
     if not items:
         raise HTTPException(status_code=422, detail=f"Couldn't find any food in: {text!r}")
-    meal = clean_meal(body.meal, _now_local().time())
-    await _insert(items, meal, text, None)
-    log.info("food log %s: %d item(s), %d kcal", meal, len(items), totals(items)["calories"])
-    return await _respond_logged(items, meal)
+    at = parse_client_time(body.at, _now_local())
+    meal = clean_meal(body.meal, at.time())
+    await _insert(items, meal, text, None, at)
+    log.info("food log %s %s: %d item(s), %d kcal", at.isoformat(), meal, len(items),
+             totals(items)["calories"])
+    return await _respond_logged(items, meal, at)
 
 
 @router.post("/barcode")
@@ -357,15 +392,17 @@ async def log_barcode(body: BarcodeRequest, _: None = Depends(kpi._verify_health
     code = re.sub(r"\D", "", body.barcode)
     if len(code) < 6:
         raise HTTPException(status_code=400, detail="That doesn't look like a barcode.")
+    at = parse_client_time(body.at, _now_local())
     item = await lookup_barcode(code, body.servings)
-    meal = clean_meal(body.meal, _now_local().time())
-    await _insert([item], meal, f"barcode {code} × {body.servings:g}", code)
-    return await _respond_logged([item], meal)
+    meal = clean_meal(body.meal, at.time())
+    await _insert([item], meal, f"barcode {code} × {body.servings:g}", code, at)
+    return await _respond_logged([item], meal, at)
 
 
 @router.get("/today")
-async def food_today(_: None = Depends(kpi._verify_health_ingest_key)):
-    today = _now_local().date()
+async def food_today(at: Optional[str] = None,
+                     _: None = Depends(kpi._verify_health_ingest_key)):
+    today = parse_client_time(at, _now_local()).date()
     rows = await _day_rows(today)
     day = totals(rows)
     return {"date": today.isoformat(), "goal_kcal": GOAL_KCAL, "goal_protein_g": GOAL_PROTEIN_G,
@@ -374,13 +411,15 @@ async def food_today(_: None = Depends(kpi._verify_health_ingest_key)):
 
 
 @router.delete("/last")
-async def undo_last(_: None = Depends(kpi._verify_health_ingest_key)):
+async def undo_last(at: Optional[str] = None,
+                    _: None = Depends(kpi._verify_health_ingest_key)):
+    day_of = parse_client_time(at, _now_local()).date()
     async with kpi._KPI_POOL.acquire() as conn:
         removed = await conn.fetch(
             """DELETE FROM food_log WHERE batch_id = (
                    SELECT batch_id FROM food_log ORDER BY logged_at DESC, id DESC LIMIT 1)
                RETURNING name, calories""")
-    rows = await _day_rows(_now_local().date())
+    rows = await _day_rows(day_of)
     day = totals(rows)
     if not removed:
         return {"status": "empty", "removed": [], "today": day, "summary": "Nothing to undo."}
