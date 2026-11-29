@@ -340,11 +340,18 @@ async def _claude(user: str, system: str = SYSTEM_PROMPT) -> str:
             "https://api.anthropic.com/v1/messages",
             headers={"x-api-key": key, "anthropic-version": "2023-06-01",
                      "content-type": "application/json"},
-            json={"model": FOOD_MODEL, "max_tokens": 1024, "system": system,
+            # Haiku 5.5 thinks by default and thinking counts against max_tokens:
+            # at 1024 it truncated the JSON about half the time (2026-11-29).
+            # Low effort plus headroom keeps it quick and complete.
+            json={"model": FOOD_MODEL, "max_tokens": 8000, "system": system,
+                  "output_config": {"effort": "low"},
                   "messages": [{"role": "user", "content": user}]},
         )
         resp.raise_for_status()
-        return "".join(b.get("text", "") for b in resp.json().get("content", []))
+        data = resp.json()
+        if data.get("stop_reason") in ("max_tokens", "refusal"):
+            raise RuntimeError(f"model stopped early ({data.get('stop_reason')})")
+        return "".join(b.get("text", "") for b in data.get("content", []) if b.get("type") == "text")
 
 
 async def _ollama(user: str, system: str = SYSTEM_PROMPT) -> str:
@@ -407,6 +414,7 @@ async def compute_saved(name: str, description: str, servings: float) -> dict:
     data = _json_obj(reply)
     item = normalize_item({**(data or {}), "name": name}, "saved") if data else None
     if not item or item["calories"] <= 0:
+        log.warning("compute_saved: unusable reply for %r: %.500s", name, reply)
         raise HTTPException(status_code=422, detail="Couldn't work out nutrition for that. Add amounts?")
     item["serving_desc"] = str((data or {}).get("serving_desc") or "1 serving")[:100]
     item["note"] = str((data or {}).get("note") or "")[:300]
