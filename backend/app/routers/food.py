@@ -10,6 +10,13 @@ the same X-API-KEY as the other health Shortcuts (HEALTH_INGEST_API_KEY).
     DELETE /api/food/last?at=ISO   -> undo the most recent log (all items it created)
     GET    /api/food/choices?at=ISO -> pick-list labels for today + yesterday, newest first
     POST   /api/food/delete   {"choice": "<one or more labels, newline-separated>", "at"?: ISO}
+    POST   /api/food/saved    {"name": "Mom's fairy rolls", "description": recipe/order, "servings"?: 24}
+    GET    /api/food/saved    -> saved foods (per-serving nutrition)
+
+Saved foods are recipes and usual orders whose per-serving nutrition is worked out
+once, at save time. /log hands the list to the model, which answers
+{"saved_id", "servings"} for anything that matches; the numbers then come from the
+DB (scaled), not from a fresh guess.
 
 `at` is the phone's clock with its UTC offset (Shortcuts "Current Date" formatted ISO
 8601, e.g. 2026-11-28T23:01:00-08:00). The food day is the calendar date in *that*
@@ -78,6 +85,20 @@ CREATE TABLE IF NOT EXISTS food_log (
 );
 CREATE INDEX IF NOT EXISTS food_log_date_idx ON food_log (date);
 CREATE INDEX IF NOT EXISTS food_log_logged_at_idx ON food_log (logged_at);
+CREATE TABLE IF NOT EXISTS food_saved (
+    id           BIGSERIAL PRIMARY KEY,
+    name         TEXT NOT NULL,
+    description  TEXT NOT NULL,
+    servings     NUMERIC NOT NULL DEFAULT 1,
+    serving_desc TEXT NOT NULL,
+    calories     INTEGER NOT NULL,
+    protein_g    NUMERIC NOT NULL DEFAULT 0,
+    carbs_g      NUMERIC NOT NULL DEFAULT 0,
+    fat_g        NUMERIC NOT NULL DEFAULT 0,
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at   TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS food_saved_name_idx ON food_saved (lower(name));
 """
 
 
@@ -124,21 +145,53 @@ def normalize_item(raw: dict, source: str) -> Optional[dict]:
     }
 
 
-def parse_llm_items(text: str, source: str) -> list[dict]:
-    """Pull the items list out of a model reply, tolerating code fences or prose."""
+def _json_obj(text: str) -> Optional[dict]:
+    """First {...} object in a model reply, tolerating code fences or prose."""
     if not text:
-        return []
+        return None
     start, end = text.find("{"), text.rfind("}")
     if start == -1 or end <= start:
-        return []
+        return None
     try:
         data = json.loads(text[start:end + 1])
     except json.JSONDecodeError:
-        return []
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def saved_item(food: dict, servings) -> dict:
+    """A saved food scaled to `servings` -> a log item with the stored numbers."""
+    n = _num(servings) or 1.0
+    unit = food["serving_desc"]
+    return normalize_item({
+        "name": food["name"],
+        "quantity": unit if n == 1 else f"{n:g} × {unit}",
+        "calories": food["calories"] * n,
+        "protein_g": float(food["protein_g"]) * n,
+        "carbs_g": float(food["carbs_g"]) * n,
+        "fat_g": float(food["fat_g"]) * n,
+    }, "saved")
+
+
+def parse_llm_items(text: str, source: str, saved: Optional[dict] = None) -> list[dict]:
+    """Pull the items list out of a model reply, tolerating code fences or prose.
+    Items of the form {"saved_id": 3, "servings": 2} resolve against `saved`
+    ({id: row}); an unknown saved_id falls back to whatever numbers came with it."""
+    data = _json_obj(text)
     raw_items = data.get("items") if isinstance(data, dict) else None
     if not isinstance(raw_items, list):
         return []
-    return [i for i in (normalize_item(r, source) for r in raw_items) if i]
+    out = []
+    for r in raw_items:
+        sid = r.get("saved_id") if isinstance(r, dict) else None
+        try:
+            food = (saved or {}).get(int(sid)) if sid is not None else None
+        except (TypeError, ValueError):
+            food = None
+        item = saved_item(food, r.get("servings", 1)) if food else normalize_item(r, source)
+        if item:
+            out.append(item)
+    return out
 
 
 def off_product_to_item(product: dict, servings: float) -> Optional[dict]:
@@ -278,7 +331,7 @@ Reply with ONLY this JSON, no prose:
 If the text is not food, reply {"items": []}."""
 
 
-async def _claude(user: str) -> str:
+async def _claude(user: str, system: str = SYSTEM_PROMPT) -> str:
     key = os.getenv("ANTHROPIC_API_KEY", "")
     if not key:
         raise RuntimeError("ANTHROPIC_API_KEY not set")
@@ -287,32 +340,77 @@ async def _claude(user: str) -> str:
             "https://api.anthropic.com/v1/messages",
             headers={"x-api-key": key, "anthropic-version": "2023-06-01",
                      "content-type": "application/json"},
-            json={"model": FOOD_MODEL, "max_tokens": 1024, "system": SYSTEM_PROMPT,
+            json={"model": FOOD_MODEL, "max_tokens": 1024, "system": system,
                   "messages": [{"role": "user", "content": user}]},
         )
         resp.raise_for_status()
         return "".join(b.get("text", "") for b in resp.json().get("content", []))
 
 
-async def _ollama(user: str) -> str:
+async def _ollama(user: str, system: str = SYSTEM_PROMPT) -> str:
     async with httpx.AsyncClient(timeout=120.0) as client:
         resp = await client.post(f"{OLLAMA_URL}/api/chat", json={
             "model": FOOD_OLLAMA_MODEL, "stream": False, "format": "json",
-            "messages": [{"role": "system", "content": SYSTEM_PROMPT},
+            "messages": [{"role": "system", "content": system},
                          {"role": "user", "content": user}],
         })
         resp.raise_for_status()
         return resp.json().get("message", {}).get("content", "")
 
 
-async def estimate(text: str) -> list[dict]:
+SAVED_PROMPT_HEADER = """Saved foods (recipes and usual orders) with exact per-serving nutrition.
+When the text refers to one of these (even loosely: "one of mom's rolls", "my usual
+Chipotle"), output {"saved_id": <id>, "servings": <how many servings eaten>} for that
+item instead of estimating it. Everything else, estimate normally."""
+
+
+def saved_prompt_block(saved: dict) -> str:
+    if not saved:
+        return ""
+    lines = [f"- id {f['id']}: {f['name']}: 1 serving = {f['serving_desc']} "
+             f"({f['calories']} kcal)" for f in saved.values()]
+    return SAVED_PROMPT_HEADER + "\n" + "\n".join(lines)
+
+
+async def _llm(user: str, system: str) -> tuple[str, str]:
     provider = "ollama" if FOOD_PROVIDER == "ollama" else "claude"
     try:
-        reply = await (_ollama(text) if provider == "ollama" else _claude(text))
+        reply = await (_ollama(user, system) if provider == "ollama" else _claude(user, system))
     except Exception as exc:  # network / auth / model errors -> 502 to the Shortcut
-        log.exception("food estimate failed")
+        log.exception("food LLM call failed")
         raise HTTPException(status_code=502, detail=f"Estimator unavailable: {exc}") from exc
-    return parse_llm_items(reply, provider)
+    return reply, provider
+
+
+async def estimate(text: str, saved: Optional[dict] = None) -> list[dict]:
+    block = saved_prompt_block(saved or {})
+    user = f"{block}\n\nWhat I ate: {text}" if block else text
+    reply, provider = await _llm(user, SYSTEM_PROMPT)
+    return parse_llm_items(reply, provider, saved)
+
+
+SAVE_PROMPT = """You compute nutrition for a saved food in a personal calorie log.
+You get a name, a description (a home recipe with ingredients and amounts, or a
+restaurant order with its build), and how many servings it makes. For recipes, total
+every ingredient using USDA values, then divide by servings. For restaurant orders,
+use the chain's published per-ingredient numbers when you know them (e.g. Chipotle),
+counting "double" items twice.
+
+Reply with ONLY this JSON (numbers are PER SERVING):
+{"serving_desc": "1 roll (about 60 g)", "calories": 180, "protein_g": 5.1,
+ "carbs_g": 28.0, "fat_g": 5.5, "note": "one short sentence on assumptions"}"""
+
+
+async def compute_saved(name: str, description: str, servings: float) -> dict:
+    reply, _ = await _llm(
+        f"Name: {name}\nServings it makes: {servings:g}\nDescription:\n{description}", SAVE_PROMPT)
+    data = _json_obj(reply)
+    item = normalize_item({**(data or {}), "name": name}, "saved") if data else None
+    if not item or item["calories"] <= 0:
+        raise HTTPException(status_code=422, detail="Couldn't work out nutrition for that. Add amounts?")
+    item["serving_desc"] = str((data or {}).get("serving_desc") or "1 serving")[:100]
+    item["note"] = str((data or {}).get("note") or "")[:300]
+    return item
 
 
 async def lookup_barcode(code: str, servings: float) -> dict:
@@ -360,6 +458,15 @@ async def _day_rows(day: date_type) -> list[dict]:
     return [dict(r) for r in rows]
 
 
+_SAVED_COLS = "id, name, servings, serving_desc, calories, protein_g, carbs_g, fat_g"
+
+
+async def _load_saved() -> dict:
+    async with kpi._KPI_POOL.acquire() as conn:
+        rows = await conn.fetch(f"SELECT {_SAVED_COLS} FROM food_saved ORDER BY name")
+    return {r["id"]: dict(r) for r in rows}
+
+
 def _row_out(r: dict) -> dict:
     return {**r, "protein_g": float(r["protein_g"]), "carbs_g": float(r["carbs_g"]),
             "fat_g": float(r["fat_g"])}
@@ -394,7 +501,7 @@ async def log_food(body: LogRequest, _: None = Depends(kpi._verify_health_ingest
     text = body.text.strip()
     if not text:
         raise HTTPException(status_code=400, detail="Say what you ate.")
-    items = await estimate(text)
+    items = await estimate(text, await _load_saved())
     if not items:
         raise HTTPException(status_code=422, detail=f"Couldn't find any food in: {text!r}")
     at = parse_client_time(body.at, _now_local())
@@ -426,6 +533,52 @@ async def food_today(at: Optional[str] = None,
     return {"date": today.isoformat(), "goal_kcal": GOAL_KCAL, "goal_protein_g": GOAL_PROTEIN_G,
             "totals": day, "entries": [_row_out(r) for r in rows],
             "summary": today_summary(rows, day)}
+
+
+class SaveRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+    description: str = Field(min_length=1, max_length=8000)
+    servings: Optional[str] = None  # Shortcut text; "24", "about 2 dozen" -> 24
+
+
+def saved_summary(name: str, item: dict, servings: float) -> str:
+    per = (f"1 serving = {item['serving_desc']}: {item['calories']} kcal · "
+           f"P {float(item['protein_g']):g}g · C {float(item['carbs_g']):g}g · F {float(item['fat_g']):g}g")
+    makes = f" (recipe makes {servings:g})" if servings != 1 else ""
+    note = f"\n{item['note']}" if item.get("note") else ""
+    return f"Saved {name}{makes}.\n{per}{note}\n\nLog it with Log Food, e.g. “one {name}”."
+
+
+@router.post("/saved")
+async def save_food(body: SaveRequest, _: None = Depends(kpi._verify_health_ingest_key)):
+    name = body.name.strip()
+    servings = _num(body.servings) if body.servings else 1.0
+    if servings <= 0 or servings > 500:
+        servings = 1.0
+    item = await compute_saved(name, body.description.strip(), servings)
+    async with kpi._KPI_POOL.acquire() as conn:
+        await conn.execute(
+            """INSERT INTO food_saved (name, description, servings, serving_desc, calories,
+                                       protein_g, carbs_g, fat_g)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+               ON CONFLICT ((lower(name))) DO UPDATE SET
+                 name = EXCLUDED.name, description = EXCLUDED.description,
+                 servings = EXCLUDED.servings, serving_desc = EXCLUDED.serving_desc,
+                 calories = EXCLUDED.calories, protein_g = EXCLUDED.protein_g,
+                 carbs_g = EXCLUDED.carbs_g, fat_g = EXCLUDED.fat_g, updated_at = NOW()""",
+            name, body.description.strip(), Decimal(str(servings)), item["serving_desc"],
+            item["calories"], item["protein_g"], item["carbs_g"], item["fat_g"])
+    log.info("food saved %r: %s kcal/serving", name, item["calories"])
+    return {"status": "ok", "name": name, "per_serving": _row_out(item),
+            "summary": saved_summary(name, item, servings)}
+
+
+@router.get("/saved")
+async def list_saved(_: None = Depends(kpi._verify_health_ingest_key)):
+    saved = await _load_saved()
+    lines = [f"• {f['name']}: {f['serving_desc']} = {f['calories']} kcal" for f in saved.values()]
+    return {"saved": [_row_out(f) for f in saved.values()],
+            "summary": "\n".join(["Saved foods:", *lines]) if lines else "No saved foods yet."}
 
 
 @router.get("/choices")

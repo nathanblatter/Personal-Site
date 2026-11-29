@@ -104,8 +104,9 @@ API version pinned to `2026-11-18.endive`, no SDK) + two routes in `routers/crm.
 - `GET /today` returns today's totals. `DELETE /last` undoes the most recent log.
 - Deleting a specific entry: `GET /choices` returns labels for today's and yesterday's entries, each ending in `#id`. `POST /delete {choice}` deletes every `#id` it finds at the end of a line, which handles the Shortcut's multi-select (it joins picks with newlines).
 - **Timezone:** every Shortcut sends `at`, the phone's Current Date in ISO 8601 with its offset. The food day and the default meal come from that offset, so travel and late-night logs land on the phone's day. Without `at`, the server's `TZ` (America/Denver) is used. Log Food and Scan Food also ask which meal.
+- **Saved foods** (recipes and usual orders) live in `food_saved`. `POST /saved {name, description, servings}` computes per-serving nutrition once with the LLM and upserts it by name, case-insensitive. `/log` puts the saved list in the prompt, and the model answers `{saved_id, servings}` for any match. The numbers come from the DB, scaled, and those log rows have `source=saved`.
 - Every response has a `summary` string that the Shortcut shows as-is. Goals come from `FOOD_GOAL_KCAL` and `FOOD_GOAL_PROTEIN_G`.
-- The phone Shortcuts are Log Food, Scan Food, Food Today, Delete Food and Undo Food. They live in the Shortcuts folder "Food", which backs the home-screen widget. The generator is `scripts/food_shortcuts.py`.
+- The phone Shortcuts are Log Food, Scan Food, Food Today, Delete Food and Save Food (Delete replaced Undo Food on 2026-11-29; `DELETE /last` is still there for API use). They live in the Shortcuts folder "Food", which backs the home-screen widget. The generator is `scripts/food_shortcuts.py`.
 - Verify: `pytest -q tests/test_food.py`.
 
 # Repo location

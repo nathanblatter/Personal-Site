@@ -119,7 +119,12 @@ def client(monkeypatch):
     async def fake_rows(day):
         return [r for r in store if r["at"].date() == day]
 
-    async def fake_estimate(text):
+    async def fake_saved():
+        return {}
+
+    monkeypatch.setattr(food, "_load_saved", fake_saved)
+
+    async def fake_estimate(text, saved=None):
         return [food.normalize_item({"name": "Banana", "calories": 105, "carbs_g": 27}, "claude")]
 
     monkeypatch.setenv("HEALTH_INGEST_API_KEY", "k")
@@ -150,7 +155,7 @@ def test_log_then_today(client):
 
 
 def test_log_no_food_is_422(client, monkeypatch):
-    async def none(text):
+    async def none(text, saved=None):
         return []
     monkeypatch.setattr(food, "estimate", none)
     r = client.post("/api/food/log", json={"text": "hello"}, headers={"X-API-KEY": "k"})
@@ -190,3 +195,30 @@ def test_delete_with_nothing_picked_is_a_noop(client):
     r = client.post("/api/food/delete", headers={"X-API-KEY": "k"},
                     json={"choice": food.NOTHING_TO_DELETE})
     assert r.status_code == 200 and r.json()["summary"] == "Nothing deleted."
+
+
+# --- saved foods ---------------------------------------------------------------
+
+ROLLS = {"id": 7, "name": "Mom's fairy rolls", "servings": Decimal("24"),
+         "serving_desc": "1 roll", "calories": 180, "protein_g": Decimal("4.0"),
+         "carbs_g": Decimal("27.0"), "fat_g": Decimal("6.0")}
+
+
+def test_saved_reference_uses_stored_numbers_scaled():
+    reply = '{"items": [{"saved_id": 7, "servings": 2}, {"name": "Turkey", "calories": 200}]}'
+    rolls, turkey = food.parse_llm_items(reply, "claude", {7: ROLLS})
+    assert (rolls["name"], rolls["calories"], rolls["source"]) == ("Mom's fairy rolls", 360, "saved")
+    assert rolls["protein_g"] == Decimal("8.0") and rolls["quantity"] == "2 × 1 roll"
+    assert turkey["source"] == "claude"
+
+
+def test_unknown_saved_id_falls_back_to_estimate():
+    reply = '{"items": [{"saved_id": 99, "name": "Roll", "calories": 150}]}'
+    (item,) = food.parse_llm_items(reply, "claude", {7: ROLLS})
+    assert (item["name"], item["calories"], item["source"]) == ("Roll", 150, "claude")
+
+
+def test_saved_prompt_lists_ids():
+    block = food.saved_prompt_block({7: ROLLS})
+    assert "id 7: Mom's fairy rolls: 1 serving = 1 roll (180 kcal)" in block
+    assert food.saved_prompt_block({}) == ""

@@ -130,6 +130,22 @@ def food_today(key: str) -> list[dict]:
     return [*ts, req, *_show_reply(req_uid)]
 
 
+def save_food(key: str) -> list[dict]:
+    """Save a recipe or usual order once; Log Food then uses its exact numbers."""
+    name, name_uid = _action("ask", WFInputType="Text",
+                             WFAskActionPrompt="Name it (e.g. Mom's fairy rolls, My Chipotle bowl)")
+    desc, desc_uid = _action("ask", WFInputType="Text", WFAllowsMultilineText=True,
+                             WFAskActionPrompt="Paste the recipe (ingredients + amounts) or describe the order")
+    srv, srv_uid = _action("ask", WFInputType="Text", WFAskActionDefaultAnswer="1",
+                           WFAskActionPrompt="How many servings does it make? (1 for an order)")
+    req, req_uid = _request(key, "POST", "/saved", {
+        "name": _text(("Provided Input", name_uid)),
+        "description": _text(("Provided Input", desc_uid)),
+        "servings": _text(("Provided Input", srv_uid)),
+    })
+    return [name, desc, srv, req, *_show_reply(req_uid)]
+
+
 def delete_food(key: str) -> list[dict]:
     """Pick one or more of today's/yesterday's entries (newest first) and delete them."""
     ts, ts_ref = _timestamp()
@@ -147,18 +163,12 @@ def delete_food(key: str) -> list[dict]:
     return [*ts, get, labels, pick, req, *_show_reply(req_uid)]
 
 
-def undo_food(key: str) -> list[dict]:
-    ts, ts_ref = _timestamp()
-    req, req_uid = _request(key, "DELETE", ("/last?at=", ts_ref))
-    return [*ts, req, *_show_reply(req_uid)]
-
-
 SHORTCUTS = {  # name -> (builder, icon color, glyph)
     "Log Food": (log_food, 4282601983, 59446),
     "Scan Food": (scan_food, 4282601983, 59511),
     "Food Today": (food_today, 4292093695, 59781),
     "Delete Food": (delete_food, 4271458815, 61440),
-    "Undo Food": (undo_food, 4271458815, 59448),
+    "Save Food": (save_food, 463140863, 59784),
 }
 
 
