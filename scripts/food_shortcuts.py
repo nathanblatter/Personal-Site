@@ -130,6 +130,23 @@ def food_today(key: str) -> list[dict]:
     return [*ts, req, *_show_reply(req_uid)]
 
 
+def delete_food(key: str) -> list[dict]:
+    """Pick one or more of today's/yesterday's entries (newest first) and delete them."""
+    ts, ts_ref = _timestamp()
+    get, get_uid = _request(key, "GET", ("/choices?at=", ts_ref))
+    labels, labels_uid = _action("getvalueforkey", WFGetDictionaryValueType="Value",
+                                 WFDictionaryKey="choices",
+                                 WFInput=_attach("Contents of URL", get_uid))
+    pick, pick_uid = _action("choosefromlist", WFChooseFromListActionPrompt="Delete which?",
+                             WFChooseFromListActionSelectMultiple=True,
+                             WFInput=_attach("Dictionary Value", labels_uid))
+    req, req_uid = _request(key, "POST", "/delete", {
+        "choice": _text(("Chosen Item", pick_uid)),
+        "at": _text(ts_ref),
+    })
+    return [*ts, get, labels, pick, req, *_show_reply(req_uid)]
+
+
 def undo_food(key: str) -> list[dict]:
     ts, ts_ref = _timestamp()
     req, req_uid = _request(key, "DELETE", ("/last?at=", ts_ref))
@@ -140,6 +157,7 @@ SHORTCUTS = {  # name -> (builder, icon color, glyph)
     "Log Food": (log_food, 4282601983, 59446),
     "Scan Food": (scan_food, 4282601983, 59511),
     "Food Today": (food_today, 4292093695, 59781),
+    "Delete Food": (delete_food, 4271458815, 61440),
     "Undo Food": (undo_food, 4271458815, 59448),
 }
 

@@ -167,3 +167,26 @@ def test_phone_day_is_used_end_to_end(client, monkeypatch):
     assert client.get("/api/food/today", headers=h).json()["totals"]["calories"] == 0
     t = client.get("/api/food/today", headers=h, params={"at": "2026-11-28T23:06:00-08:00"}).json()
     assert t["totals"]["calories"] == 105
+
+
+# --- pick-to-delete ----------------------------------------------------------
+
+def test_choice_labels_round_trip_ids():
+    from datetime import date
+    today = date(2026, 11, 29)
+    a = food.choice_label({"id": 3, "date": today, "meal": "dinner",
+                           "name": "Burger #1 combo", "calories": 670}, today)
+    b = food.choice_label({"id": 12, "date": date(2026, 11, 28), "meal": "snack",
+                           "name": "x" * 80, "calories": 150}, today)
+    assert a == "Today dinner · Burger #1 combo · 670 kcal  #3"
+    assert b.startswith("Yesterday snack · ") and "…" in b
+    assert food.parse_choice_ids(a) == [3]                 # '#1' inside the name is ignored
+    assert food.parse_choice_ids(a + "\n" + b) == [3, 12]  # multi-select joins with newlines
+    assert food.parse_choice_ids(food.NOTHING_TO_DELETE) == []
+    assert food.parse_choice_ids("") == []
+
+
+def test_delete_with_nothing_picked_is_a_noop(client):
+    r = client.post("/api/food/delete", headers={"X-API-KEY": "k"},
+                    json={"choice": food.NOTHING_TO_DELETE})
+    assert r.status_code == 200 and r.json()["summary"] == "Nothing deleted."

@@ -8,6 +8,8 @@ the same X-API-KEY as the other health Shortcuts (HEALTH_INGEST_API_KEY).
     POST   /api/food/barcode  {"barcode": "0123...", "servings"?: 1, "meal"?: ..., "at"?: ISO}
     GET    /api/food/today?at=ISO  -> that day's entries + totals
     DELETE /api/food/last?at=ISO   -> undo the most recent log (all items it created)
+    GET    /api/food/choices?at=ISO -> pick-list labels for today + yesterday, newest first
+    POST   /api/food/delete   {"choice": "<one or more labels, newline-separated>", "at"?: ISO}
 
 `at` is the phone's clock with its UTC offset (Shortcuts "Current Date" formatted ISO
 8601, e.g. 2026-11-28T23:01:00-08:00). The food day is the calendar date in *that*
@@ -214,6 +216,22 @@ def totals(rows: list[dict]) -> dict:
     }
 
 
+NOTHING_TO_DELETE = "Nothing logged today or yesterday"
+
+
+def choice_label(row: dict, today: date_type) -> str:
+    """'Today dinner · Double-Double · 670 kcal  #3'. The trailing #id is what
+    /delete parses back, so names may contain anything (even '#')."""
+    when = "Today" if row["date"] == today else "Yesterday"
+    name = row["name"] if len(row["name"]) <= 42 else row["name"][:41] + "…"
+    return f"{when} {row['meal']} · {name} · {row['calories']} kcal  #{row['id']}"
+
+
+def parse_choice_ids(choice: str) -> list[int]:
+    """Ids from one or many picked labels (Shortcuts joins a multi-pick with newlines)."""
+    return sorted({int(m) for m in re.findall(r"#(\d+)\s*$", choice or "", re.M)})
+
+
 def _macro_line(t: dict) -> str:
     return f"{t['calories']} kcal · P {t['protein_g']:g}g · C {t['carbs_g']:g}g · F {t['fat_g']:g}g"
 
@@ -408,6 +426,40 @@ async def food_today(at: Optional[str] = None,
     return {"date": today.isoformat(), "goal_kcal": GOAL_KCAL, "goal_protein_g": GOAL_PROTEIN_G,
             "totals": day, "entries": [_row_out(r) for r in rows],
             "summary": today_summary(rows, day)}
+
+
+@router.get("/choices")
+async def delete_choices(at: Optional[str] = None,
+                         _: None = Depends(kpi._verify_health_ingest_key)):
+    today = parse_client_time(at, _now_local()).date()
+    async with kpi._KPI_POOL.acquire() as conn:
+        rows = await conn.fetch(
+            "SELECT id, date, meal, name, calories FROM food_log WHERE date IN ($1, $2) "
+            "ORDER BY logged_at DESC, id DESC", today, today - timedelta(days=1))
+    labels = [choice_label(dict(r), today) for r in rows]
+    return {"choices": labels or [NOTHING_TO_DELETE]}
+
+
+class DeleteRequest(BaseModel):
+    choice: str = Field(max_length=20000)
+    at: Optional[str] = None
+
+
+@router.post("/delete")
+async def delete_entries(body: DeleteRequest, _: None = Depends(kpi._verify_health_ingest_key)):
+    day_of = parse_client_time(body.at, _now_local()).date()
+    ids = parse_choice_ids(body.choice)
+    removed = []
+    if ids:
+        async with kpi._KPI_POOL.acquire() as conn:
+            removed = await conn.fetch(
+                "DELETE FROM food_log WHERE id = ANY($1::bigint[]) RETURNING name, calories", ids)
+    day = totals(await _day_rows(day_of))
+    if not removed:
+        return {"status": "empty", "removed": [], "today": day, "summary": "Nothing deleted."}
+    lines = [f"• {r['name']} ({r['calories']} kcal)" for r in removed]
+    return {"status": "ok", "removed": [dict(r) for r in removed], "today": day,
+            "summary": "\n".join(["Deleted:", *lines, "", day_line(day)])}
 
 
 @router.delete("/last")

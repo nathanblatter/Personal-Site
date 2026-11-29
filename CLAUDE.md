@@ -102,9 +102,10 @@ API version pinned to `2026-11-18.endive`, no SDK) + two routes in `routers/crm.
 - `POST /log {text, meal?}`: an LLM splits free text into items with kcal and macros. `FOOD_PROVIDER=claude|ollama` (default claude, `FOOD_MODEL=claude-haiku-5-5`, about $0.001 per log).
 - `POST /barcode {barcode, servings?}`: looks the barcode up in Open Food Facts (free).
 - `GET /today` returns today's totals. `DELETE /last` undoes the most recent log.
+- Deleting a specific entry: `GET /choices` returns labels for today's and yesterday's entries, each ending in `#id`. `POST /delete {choice}` deletes every `#id` it finds at the end of a line, which handles the Shortcut's multi-select (it joins picks with newlines).
 - **Timezone:** every Shortcut sends `at`, the phone's Current Date in ISO 8601 with its offset. The food day and the default meal come from that offset, so travel and late-night logs land on the phone's day. Without `at`, the server's `TZ` (America/Denver) is used. Log Food and Scan Food also ask which meal.
 - Every response has a `summary` string that the Shortcut shows as-is. Goals come from `FOOD_GOAL_KCAL` and `FOOD_GOAL_PROTEIN_G`.
-- The phone Shortcuts are Log Food, Scan Food, Food Today and Undo Food. The generator is `scripts/food_shortcuts.py`.
+- The phone Shortcuts are Log Food, Scan Food, Food Today, Delete Food and Undo Food. They live in the Shortcuts folder "Food", which backs the home-screen widget. The generator is `scripts/food_shortcuts.py`.
 - Verify: `pytest -q tests/test_food.py`.
 
 # Repo location
