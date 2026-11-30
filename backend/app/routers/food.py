@@ -41,7 +41,7 @@ import re
 import uuid
 from datetime import date as date_type, datetime, time as time_type, timedelta
 from decimal import Decimal, ROUND_HALF_UP
-from typing import Optional
+from typing import Optional, Union
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException
@@ -192,6 +192,47 @@ def parse_llm_items(text: str, source: str, saved: Optional[dict] = None) -> lis
         if item:
             out.append(item)
     return out
+
+
+_WORD_SERVINGS = {"half": 0.5, "quarter": 0.25, "third": 1 / 3, "one": 1, "two": 2,
+                  "three": 3, "four": 4, "a": 1, "an": 1, "½": 0.5, "¼": 0.25, "¾": 0.75}
+
+
+def parse_servings(raw) -> float:
+    """'1', '0.5', '1/2', '1 1/2', 'half', '½', 2 -> float in (0, 50]. Bad -> 400."""
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
+        return 1.0
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+        n = float(raw)
+    else:
+        txt = str(raw).strip().lower()
+        n = 0.0
+        for tok in txt.replace("-", " ").split():
+            if re.fullmatch(r"\d+/\d+", tok):
+                a, b = tok.split("/")
+                n += int(a) / int(b) if int(b) else 0
+            elif re.fullmatch(r"\d*\.?\d+", tok):
+                n += float(tok)
+            elif tok in _WORD_SERVINGS:
+                n += _WORD_SERVINGS[tok]
+    if not 0 < n <= 50:
+        raise HTTPException(status_code=400, detail=f"Servings like 1, 0.5, 1/2 or half, not {raw!r}.")
+    return n
+
+
+def is_store_barcode(code: str) -> bool:
+    """In-store / random-weight codes (UPC-A or EAN starting with 2, EAN-8 starting
+    with 2) are reused by different stores for different things, so Open Food Facts
+    data for them is unreliable (a Costco bagel came back as sea-buckthorn juice)."""
+    digits = code.lstrip("0")
+    return bool(digits) and digits[0] == "2" and len(digits) in (8, 12, 13)
+
+
+def macros_disagree(item: dict) -> bool:
+    """Stated kcal vs 4/4/9 from the macros. Off by 35% (and 40+ kcal) -> bad data."""
+    kcal = item["calories"]
+    from_macros = 4 * float(item["protein_g"]) + 4 * float(item["carbs_g"]) + 9 * float(item["fat_g"])
+    return abs(kcal - from_macros) > max(40.0, 0.35 * kcal)
 
 
 def off_product_to_item(product: dict, servings: float) -> Optional[dict]:
@@ -422,6 +463,10 @@ async def compute_saved(name: str, description: str, servings: float) -> dict:
 
 
 async def lookup_barcode(code: str, servings: float) -> dict:
+    if is_store_barcode(code):
+        raise HTTPException(status_code=422, detail=(
+            "That's a store-label barcode (bakery, deli, meat counter), so the public database "
+            "can't be trusted for it. Use Log Food and describe it instead."))
     async with httpx.AsyncClient(timeout=15.0, headers={"User-Agent": "PersonalFoodLog/1.0"}) as client:
         resp = await client.get(OFF_URL.format(code=code), params={"fields": OFF_FIELDS})
     if resp.status_code == 404:
@@ -431,6 +476,11 @@ async def lookup_barcode(code: str, servings: float) -> dict:
     item = off_product_to_item(data.get("product") or {}, servings) if data.get("status") == 1 else None
     if not item:
         raise HTTPException(status_code=404, detail=f"No nutrition data for barcode {code}. Try Log Food and describe it.")
+    if macros_disagree(item):
+        log.warning("barcode %s: inconsistent OFF data %s", code, item)
+        raise HTTPException(status_code=422, detail=(
+            f"The database entry for this barcode looks wrong ({item['name']}: {item['calories']} kcal, "
+            "but the macros don't add up). Use Log Food and describe it instead."))
     return item
 
 
@@ -492,7 +542,7 @@ class LogRequest(BaseModel):
 
 class BarcodeRequest(BaseModel):
     barcode: str = Field(min_length=6, max_length=32)
-    servings: float = Field(default=1.0, gt=0, le=50)
+    servings: Union[float, str, None] = None  # Shortcut sends text: "1", "1/2", "half"
     meal: Optional[str] = None
     at: Optional[str] = None
 
@@ -526,9 +576,10 @@ async def log_barcode(body: BarcodeRequest, _: None = Depends(kpi._verify_health
     if len(code) < 6:
         raise HTTPException(status_code=400, detail="That doesn't look like a barcode.")
     at = parse_client_time(body.at, _now_local())
-    item = await lookup_barcode(code, body.servings)
+    servings = parse_servings(body.servings)
+    item = await lookup_barcode(code, servings)
     meal = clean_meal(body.meal, at.time())
-    await _insert([item], meal, f"barcode {code} × {body.servings:g}", code, at)
+    await _insert([item], meal, f"barcode {code} × {servings:g}", code, at)
     return await _respond_logged([item], meal, at)
 
 

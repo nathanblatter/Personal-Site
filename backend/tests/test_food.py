@@ -222,3 +222,37 @@ def test_saved_prompt_lists_ids():
     block = food.saved_prompt_block({7: ROLLS})
     assert "id 7: Mom's fairy rolls: 1 serving = 1 roll (180 kcal)" in block
     assert food.saved_prompt_block({}) == ""
+
+
+# --- barcode hardening (first real day, 2026-11-29) ----------------------------
+
+def test_parse_servings_forms():
+    assert food.parse_servings("1") == 1
+    assert food.parse_servings("1/2") == 0.5
+    assert food.parse_servings("1 1/2") == 1.5
+    assert food.parse_servings("half") == 0.5
+    assert food.parse_servings("½") == 0.5
+    assert food.parse_servings(2) == 2
+    assert food.parse_servings(None) == 1 and food.parse_servings("") == 1
+    import pytest as _p
+    from fastapi import HTTPException
+    for bad in ("lots", "0", "999"):
+        with _p.raises(HTTPException):
+            food.parse_servings(bad)
+
+
+def test_store_barcodes_detected():
+    assert food.is_store_barcode("0000020292010")   # the Costco bagel (EAN-8 2xxxxxxx)
+    assert food.is_store_barcode("212345678905")    # UPC-A random-weight
+    assert food.is_store_barcode("2012345678901")   # EAN-13 in-store
+    assert not food.is_store_barcode("0811620022118")  # fairlife
+    assert not food.is_store_barcode("3017620422003")  # Nutella
+    assert not food.is_store_barcode("012000001291")   # Pepsi-style UPC
+
+
+def test_macro_consistency_check():
+    bad = {"calories": 300, "protein_g": Decimal("0.9"), "carbs_g": Decimal("4.5"), "fat_g": Decimal("1.1")}
+    good = {"calories": 150, "protein_g": Decimal("30"), "carbs_g": Decimal("4"), "fat_g": Decimal("2.5")}
+    zero = {"calories": 0, "protein_g": Decimal("0"), "carbs_g": Decimal("0"), "fat_g": Decimal("0")}
+    assert food.macros_disagree(bad)
+    assert not food.macros_disagree(good) and not food.macros_disagree(zero)
