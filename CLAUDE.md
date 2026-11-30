@@ -118,7 +118,14 @@ API version pinned to `2026-11-18.endive`, no SDK) + two routes in `routers/crm.
 - References are parsed deterministically ("Alma 32-34", "Mosiah 4 and 5", "1 Ne 3", "Hel 5:12"). The LLM is used only when free-text notes contain none.
 - Prayer stays on the older `/api/prayer` (the "Pray" Shortcut). Phone Shortcuts: Church, Start Scripture, End Scripture, Study Plan and New Study Plan, in the Shortcuts folder "Spiritual". Verify with `pytest -q tests/test_spiritual.py`.
 
-# Repo location
+# Time lock (Screen Time passcode)
+
+`backend/app/routers/timelock.py`, at `/api/timelock/{name}`, with the same `X-API-KEY`. Nathan asked for a Screen Time passcode that takes about 20 minutes to get.
+- `PUT` sets the secret. That's for setup from the Mac only; the code never goes in a Shortcut.
+- `POST` (the "Unlock Code" Shortcut): the first call starts the countdown, calls during the wait say how long is left, and after the delay it reveals the code for 15 minutes before resetting.
+- The table is `time_lock` in the KPI database. Lock name: `screen-time`.
+
+
 
 - **Canonical checkout: `~/dev/Personal-Site`.** `~/Desktop/Personal-Site` is only a symlink to it (moved 2026-09-19). iCloud Drive syncs ~/Desktop and evicts files, which hung `npx`/`eslint`/`vite` locally and blocked the CI runner's file opens for six hours. Never clone or build under ~/Desktop or ~/Documents.
 

@@ -209,6 +209,12 @@ def new_study_plan(key: str) -> list[dict]:
     return [ask, *ts, req, *_show_reply(req_uid)]
 
 
+def unlock_code(key: str) -> list[dict]:
+    """Screen Time passcode time lock: first run starts a 20-min wait, a run after that reveals it."""
+    req, req_uid = _request(key, "POST", "/timelock/screen-time")
+    return [req, *_show_reply(req_uid)]
+
+
 SHORTCUTS = {  # name -> (builder, icon color, glyph)
     "Log Food": (log_food, 4282601983, 59446),
     "Scan Food": (scan_food, 4282601983, 59511),
@@ -220,6 +226,7 @@ SHORTCUTS = {  # name -> (builder, icon color, glyph)
     "End Scripture": (end_scripture, 4251333119, 59446),
     "Study Plan": (study_plan, 2846468607, 59781),
     "New Study Plan": (new_study_plan, 2846468607, 61440),
+    "Unlock Code": (unlock_code, 255, 59448),
 }
 
 
