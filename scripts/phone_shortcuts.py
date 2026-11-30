@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Generate the phone Shortcuts for the food log (backend/app/routers/food.py).
+"""Generate the phone Shortcuts for the food log (backend/app/routers/food.py) and the
+spiritual log (backend/app/routers/spiritual.py).
 
-    FOOD_API_KEY=<HEALTH_INGEST_API_KEY> python3 scripts/food_shortcuts.py OUT_DIR
+    FOOD_API_KEY=<HEALTH_INGEST_API_KEY> python3 scripts/phone_shortcuts.py OUT_DIR [NAME ...]
     for f in OUT_DIR/*.shortcut; do shortcuts sign -m anyone -i "$f" -o "${f%.shortcut}.signed.shortcut"; done
     open "OUT_DIR/Log Food.signed.shortcut"   # then "Add Shortcut"; iCloud syncs it to the iPhone
 
@@ -19,7 +20,7 @@ import plistlib
 import sys
 import uuid
 
-BASE = os.getenv("FOOD_API_BASE", "https://nathanblatter.com/api/food")
+BASE = os.getenv("PHONE_API_BASE", "https://nathanblatter.com/api")
 OBJ = "￼"  # Shortcuts' inline-variable placeholder character
 
 
@@ -101,7 +102,7 @@ def log_food(key: str) -> list[dict]:
     ask, ask_uid = _action("ask", WFInputType="Text", WFAskActionPrompt="What did you eat?")
     meal, meal_ref = _pick_meal()
     ts, ts_ref = _timestamp()
-    req, req_uid = _request(key, "POST", "/log", {
+    req, req_uid = _request(key, "POST", "/food/log", {
         "text": _text(("Provided Input", ask_uid)),
         "meal": _text(meal_ref),
         "at": _text(ts_ref),
@@ -115,7 +116,7 @@ def scan_food(key: str) -> list[dict]:
                            WFAskActionDefaultAnswer="1")
     meal, meal_ref = _pick_meal()
     ts, ts_ref = _timestamp()
-    req, req_uid = _request(key, "POST", "/barcode", {
+    req, req_uid = _request(key, "POST", "/food/barcode", {
         "barcode": _text(("QR/Bar Code", scan_uid)),
         "servings": _text(("Provided Input", ask_uid)),
         "meal": _text(meal_ref),
@@ -126,7 +127,7 @@ def scan_food(key: str) -> list[dict]:
 
 def food_today(key: str) -> list[dict]:
     ts, ts_ref = _timestamp()
-    req, req_uid = _request(key, "GET", ("/today?at=", ts_ref))
+    req, req_uid = _request(key, "GET", ("/food/today?at=", ts_ref))
     return [*ts, req, *_show_reply(req_uid)]
 
 
@@ -138,7 +139,7 @@ def save_food(key: str) -> list[dict]:
                              WFAskActionPrompt="Paste the recipe (ingredients + amounts) or describe the order")
     srv, srv_uid = _action("ask", WFInputType="Text", WFAskActionDefaultAnswer="1",
                            WFAskActionPrompt="How many servings does it make? (1 for an order)")
-    req, req_uid = _request(key, "POST", "/saved", {
+    req, req_uid = _request(key, "POST", "/food/saved", {
         "name": _text(("Provided Input", name_uid)),
         "description": _text(("Provided Input", desc_uid)),
         "servings": _text(("Provided Input", srv_uid)),
@@ -149,18 +150,63 @@ def save_food(key: str) -> list[dict]:
 def delete_food(key: str) -> list[dict]:
     """Pick one or more of today's/yesterday's entries (newest first) and delete them."""
     ts, ts_ref = _timestamp()
-    get, get_uid = _request(key, "GET", ("/choices?at=", ts_ref))
+    get, get_uid = _request(key, "GET", ("/food/choices?at=", ts_ref))
     labels, labels_uid = _action("getvalueforkey", WFGetDictionaryValueType="Value",
                                  WFDictionaryKey="choices",
                                  WFInput=_attach("Contents of URL", get_uid))
     pick, pick_uid = _action("choosefromlist", WFChooseFromListActionPrompt="Delete which?",
                              WFChooseFromListActionSelectMultiple=True,
                              WFInput=_attach("Dictionary Value", labels_uid))
-    req, req_uid = _request(key, "POST", "/delete", {
+    req, req_uid = _request(key, "POST", "/food/delete", {
         "choice": _text(("Chosen Item", pick_uid)),
         "at": _text(ts_ref),
     })
     return [*ts, get, labels, pick, req, *_show_reply(req_uid)]
+
+
+def church(key: str) -> list[dict]:
+    """Sunday -> church; any other day -> a church activity (the server decides by the phone's date)."""
+    ts, ts_ref = _timestamp()
+    req, req_uid = _request(key, "POST", "/spiritual/church", {"at": _text(ts_ref)})
+    return [*ts, req, *_show_reply(req_uid)]
+
+
+def start_scripture(key: str) -> list[dict]:
+    ts, ts_ref = _timestamp()
+    req, req_uid = _request(key, "POST", "/spiritual/scripture/start", {"at": _text(ts_ref)})
+    return [*ts, req, *_show_reply(req_uid)]
+
+
+def end_scripture(key: str) -> list[dict]:
+    ask, ask_uid = _action("ask", WFInputType="Text", WFAllowsMultilineText=True,
+                           WFAskActionPrompt="What did you study? (e.g. Alma 32-34, faith)")
+    ts, ts_ref = _timestamp()
+    req, req_uid = _request(key, "POST", "/spiritual/scripture/end", {
+        "notes": _text(("Provided Input", ask_uid)), "at": _text(ts_ref)})
+    return [ask, *ts, req, *_show_reply(req_uid)]
+
+
+def study_plan(key: str) -> list[dict]:
+    """Show progress + today's reading, then optionally mark chapters read."""
+    ts, ts_ref = _timestamp()
+    get, get_uid = _request(key, "GET", ("/spiritual/plan?at=", ts_ref))
+    summ, summ_uid = _action("getvalueforkey", WFGetDictionaryValueType="Value", WFDictionaryKey="summary",
+                             WFInput=_attach("Contents of URL", get_uid))
+    ask, ask_uid = _action("ask", WFInputType="Text", WFAskActionDefaultAnswer="",
+                           WFAskActionPrompt=_text(("Dictionary Value", summ_uid),
+                                                   "\n\nMark chapters read? (e.g. Alma 32-34). Leave blank to skip."))
+    req, req_uid = _request(key, "POST", "/spiritual/plan/read", {
+        "text": _text(("Provided Input", ask_uid)), "at": _text(ts_ref)})
+    return [*ts, get, summ, ask, req, *_show_reply(req_uid)]
+
+
+def new_study_plan(key: str) -> list[dict]:
+    ask, ask_uid = _action("ask", WFInputType="Text", WFAskActionDefaultAnswer="90",
+                           WFAskActionPrompt="Finish the Book of Mormon by? A date (Dec 31) or a number of days.")
+    ts, ts_ref = _timestamp()
+    req, req_uid = _request(key, "POST", "/spiritual/plan", {
+        "finish": _text(("Provided Input", ask_uid)), "at": _text(ts_ref)})
+    return [ask, *ts, req, *_show_reply(req_uid)]
 
 
 SHORTCUTS = {  # name -> (builder, icon color, glyph)
@@ -169,6 +215,11 @@ SHORTCUTS = {  # name -> (builder, icon color, glyph)
     "Food Today": (food_today, 4292093695, 59781),
     "Delete Food": (delete_food, 4271458815, 61440),
     "Save Food": (save_food, 463140863, 59784),
+    "Church": (church, 2071128575, 59772),
+    "Start Scripture": (start_scripture, 4251333119, 59511),
+    "End Scripture": (end_scripture, 4251333119, 59446),
+    "Study Plan": (study_plan, 2846468607, 59781),
+    "New Study Plan": (new_study_plan, 2846468607, 61440),
 }
 
 
@@ -190,11 +241,11 @@ def build(name: str, key: str) -> dict:
 
 def main() -> None:
     key = os.getenv("FOOD_API_KEY")
-    if not key or len(sys.argv) != 2:
+    if not key or len(sys.argv) < 2:
         sys.exit(__doc__)
-    out = sys.argv[1]
+    out, names = sys.argv[1], sys.argv[2:] or list(SHORTCUTS)
     os.makedirs(out, exist_ok=True)
-    for name in SHORTCUTS:
+    for name in names:
         path = os.path.join(out, f"{name}.shortcut")
         with open(path, "wb") as f:
             plistlib.dump(build(name, key), f, fmt=plistlib.FMT_BINARY)

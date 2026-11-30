@@ -21,7 +21,7 @@ from sqlalchemy import select
 
 from app.auth import assert_secure_secrets, require_auth
 
-from app.routers import projects, skills, experience, about, contact, auth, blog, internships, storage, github, analytics, links, seo, kpi, claude_usage, home, about_page, contact_page, status, solar, testimonial_requests, rss, resume, bookings, bio, crm, bug_report, newsletter, site_content, health, search, journal, services, privacy, quick_update, personal_photos, food
+from app.routers import projects, skills, experience, about, contact, auth, blog, internships, storage, github, analytics, links, seo, kpi, claude_usage, home, about_page, contact_page, status, solar, testimonial_requests, rss, resume, bookings, bio, crm, bug_report, newsletter, site_content, health, search, journal, services, privacy, quick_update, personal_photos, food, spiritual
 from app.routers.claude_usage import _do_snapshot as _claude_snapshot
 from app.cache import cache as _cache
 from app.database import AsyncSessionLocal
@@ -183,6 +183,7 @@ async def lifespan(app: FastAPI):
     assert_secure_secrets()  # fail closed in prod if JWT/admin/MinIO secrets are defaults
     await kpi.init_kpi_db()
     await food.init_food_db()
+    await spiritual.init_spiritual_db()
     await journal.init_journal_db()
     _tasks = [
         asyncio.create_task(github.warmup()),
@@ -350,6 +351,7 @@ app.include_router(kpi.router, prefix=API_PREFIX)
 app.include_router(bug_report.router, prefix=API_PREFIX)
 app.include_router(kpi.health_ingest_router, prefix="/api")
 app.include_router(food.router, prefix="/api")  # phone Shortcuts food log
+app.include_router(spiritual.router, prefix="/api")  # phone Shortcuts church/scripture
 app.include_router(kpi.church_link_router)
 app.include_router(kpi.weight_link_router)
 app.include_router(journal.router)  # top-level /journal/{token}, no /api prefix

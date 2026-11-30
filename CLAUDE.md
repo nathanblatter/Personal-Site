@@ -106,8 +106,17 @@ API version pinned to `2026-11-18.endive`, no SDK) + two routes in `routers/crm.
 - **Timezone:** every Shortcut sends `at`, the phone's Current Date in ISO 8601 with its offset. The food day and the default meal come from that offset, so travel and late-night logs land on the phone's day. Without `at`, the server's `TZ` (America/Denver) is used. Log Food and Scan Food also ask which meal.
 - **Saved foods** (recipes and usual orders) live in `food_saved`. `POST /saved {name, description, servings}` computes per-serving nutrition once with the LLM and upserts it by name, case-insensitive. `/log` puts the saved list in the prompt, and the model answers `{saved_id, servings}` for any match. The numbers come from the DB, scaled, and those log rows have `source=saved`.
 - Every response has a `summary` string that the Shortcut shows as-is. Goals come from `FOOD_GOAL_KCAL` and `FOOD_GOAL_PROTEIN_G`.
-- The phone Shortcuts are Log Food, Scan Food, Food Today, Delete Food and Save Food (Delete replaced Undo Food on 2026-11-29; `DELETE /last` is still there for API use). They live in the Shortcuts folder "Food", which backs the home-screen widget. The generator is `scripts/food_shortcuts.py`.
+- The phone Shortcuts are Log Food, Scan Food, Food Today, Delete Food and Save Food (Delete replaced Undo Food on 2026-11-29; `DELETE /last` is still there for API use). They live in the Shortcuts folder "Food", which backs the home-screen widget. The generator is `scripts/phone_shortcuts.py`.
 - Verify: `pytest -q tests/test_food.py`.
+
+# Spiritual log (phone Shortcuts, KPI rider)
+
+`backend/app/routers/spiritual.py`, mounted at `/api/spiritual`, with the same `X-API-KEY` as the food and health Shortcuts. Every call sends `at`, the phone's clock with its offset, so "today" and "Sunday" are the phone's.
+- `POST /church`: on a Sunday it sets `kpi_daily_log.church = true`; any other day it increments `church_activity`. It also writes a row to `spiritual_log`.
+- `POST /scripture/start` and `POST /scripture/end {notes}` time a study session. A start that's never ended is ignored after 6 h; an end with no running timer still counts. Ending sets `scripture = true` and adds to `scripture_minutes`. If a study plan is active, chapters named in the notes are marked read.
+- Plans: `GET /plan`, `POST /plan {finish}` and `POST /plan/read {text}`. A Book of Mormon plan covers all 239 chapters, paced evenly from its start to its finish date. Tables are `study_plan` and `study_plan_read`.
+- References are parsed deterministically ("Alma 32-34", "Mosiah 4 and 5", "1 Ne 3", "Hel 5:12"). The LLM is used only when free-text notes contain none.
+- Prayer stays on the older `/api/prayer` (the "Pray" Shortcut). Phone Shortcuts: Church, Start Scripture, End Scripture, Study Plan and New Study Plan, in the Shortcuts folder "Spiritual". Verify with `pytest -q tests/test_spiritual.py`.
 
 # Repo location
 
