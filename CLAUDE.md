@@ -120,12 +120,12 @@ API version pinned to `2026-11-18.endive`, no SDK) + two routes in `routers/crm.
 
 # Time lock (Screen Time passcode)
 
-`backend/app/routers/timelock.py`, at `/api/timelock/{name}`, with the same `X-API-KEY`. Nathan asked for a Screen Time passcode that takes about 20 minutes to get.
-- `PUT` sets the secret. That's for setup from the Mac only; the code never goes in a Shortcut.
-- `POST` (the "Unlock Code" Shortcut): the first call starts the countdown, calls during the wait say how long is left, and after the delay it reveals the code for 15 minutes before resetting.
-- The table is `time_lock` in the KPI database. Lock name: `screen-time`.
+`backend/app/routers/timelock.py`, at `/api/timelock/{name}`, with the same `X-API-KEY`. Lock name: `screen-time`. Nathan's design (2026-11-29): one press of the "Unlock Code" Shortcut starts a 20-minute countdown. Then the supervised `timelock` loop (every 30 s) iMessages him the code and files a high-priority flightdeck task, "Rotate the Screen Time passcode". A used code is burned, and agents should nag him until it's rotated.
+- `POST` starts the countdown or reports what's left. It never returns the code.
+- `PUT {secret}` sets the code. That's done from the Mac only. Never print the code in chat.
+- The table is `time_lock` in the KPI database. Rotation steps are in the module docstring.
 
-
+# Repo location
 
 - **Canonical checkout: `~/dev/Personal-Site`.** `~/Desktop/Personal-Site` is only a symlink to it (moved 2026-09-19). iCloud Drive syncs ~/Desktop and evicts files, which hung `npx`/`eslint`/`vite` locally and blocked the CI runner's file opens for six hours. Never clone or build under ~/Desktop or ~/Documents.
 

@@ -1,32 +1,44 @@
-"""Time-locked secrets: the Screen Time passcode Nathan can only see after a wait.
+"""Time-locked secrets: the Screen Time passcode Nathan gets by text after a wait.
 
-KPI rider, same X-API-KEY as the phone Shortcuts. One phone Shortcut ("Unlock Code")
-calls POST /api/timelock/{name}:
+KPI rider, same X-API-KEY as the phone Shortcuts. The flow (Nathan, 2026-11-29):
+if he really needs his apps he can wait 20 minutes; if it's an impulse, the wait
+kills it.
 
-- first run: starts the countdown and says when the code unlocks
-- run again before then: says how long is left
-- run again after the delay: shows the secret, for REVEAL_WINDOW only; after that
-  the next run starts a fresh countdown
+- POST /api/timelock/{name} (the "Unlock Code" Shortcut): starts the countdown, or
+  reports how long is left. It never returns the secret.
+- When the delay passes, the supervised `deliver_due()` loop iMessages the secret
+  and files a high-priority flightdeck task, "Rotate the Screen Time passcode". A
+  used code is burned until an agent rotates it. The next press starts a fresh
+  countdown.
+- PUT /api/timelock/{name} {"secret", "delay_minutes"?} sets or rotates the secret.
+  That's for setup and is done from the Mac, so the code never sits on the phone.
 
-PUT /api/timelock/{name} {"secret", "delay_minutes"?} sets or rotates a secret. That's
-for setup and is done from the Mac, not the Shortcut, so the code never sits on the
-phone. The secret is stored in plain text in the private KPI database; it guards a
-4-digit Screen Time code, not anything sensitive.
+Rotating: generate a new 4-digit code and PUT it. Then on the phone, go to
+Screen Time → Change Screen Time Passcode, using the old code (read it from the
+time_lock row) and the new one. Close the flightdeck task when that's done.
 """
 
 from __future__ import annotations
 
+import logging
+import os
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
+from app import imessage_service
 from app.routers import kpi
+
+log = logging.getLogger("timelock")
 
 router = APIRouter(prefix="/timelock", tags=["timelock"])
 
-REVEAL_WINDOW = timedelta(minutes=15)
+FLIGHTDECK_URL = os.getenv("FLIGHTDECK_URL", "http://flightdeck:8080")
+FLIGHTDECK_INGEST_KEY = os.getenv("FLIGHTDECK_INGEST_KEY", "")
+ROTATE_PROJECT = os.getenv("TIMELOCK_FLIGHTDECK_PROJECT", "portfolio-site")
 
 CREATE_SQL = """
 CREATE TABLE IF NOT EXISTS time_lock (
@@ -36,6 +48,7 @@ CREATE TABLE IF NOT EXISTS time_lock (
     requested_at  TIMESTAMPTZ,
     updated_at    TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+ALTER TABLE time_lock ADD COLUMN IF NOT EXISTS last_sent_at TIMESTAMPTZ;
 """
 
 
@@ -45,20 +58,14 @@ async def init_timelock_db() -> None:
 
 
 def lock_state(requested_at: Optional[datetime], delay: timedelta, now: datetime) -> str:
-    """'idle' (no live request), 'waiting', or 'open' (inside the reveal window)."""
+    """'idle' (no countdown), 'waiting', or 'due' (delay passed, not yet delivered)."""
     if requested_at is None:
         return "idle"
-    unlock = requested_at + delay
-    if now < unlock:
-        return "waiting"
-    if now < unlock + REVEAL_WINDOW:
-        return "open"
-    return "idle"
+    return "waiting" if now < requested_at + delay else "due"
 
 
 def _local(t: datetime) -> str:
-    t = t.astimezone(kpi.LOCAL_TZ)
-    return f"{t:%-I:%M %p}"
+    return f"{t.astimezone(kpi.LOCAL_TZ):%-I:%M %p}"
 
 
 @router.post("/{name}")
@@ -66,23 +73,67 @@ async def request_secret(name: str, _: None = Depends(kpi._verify_health_ingest_
     now = datetime.now(timezone.utc)
     async with kpi._KPI_POOL.acquire() as conn:
         row = await conn.fetchrow(
-            "SELECT secret, delay_minutes, requested_at FROM time_lock WHERE name = $1", name)
+            "SELECT delay_minutes, requested_at FROM time_lock WHERE name = $1", name)
         if not row:
             raise HTTPException(status_code=404, detail=f"No time lock named {name!r}.")
         delay = timedelta(minutes=row["delay_minutes"])
         state = lock_state(row["requested_at"], delay, now)
         if state == "idle":
             await conn.execute("UPDATE time_lock SET requested_at = $2 WHERE name = $1", name, now)
-            unlock = now + delay
             return {"status": "started", "summary": (
-                f"Countdown started. The code unlocks at {_local(unlock)} ({row['delay_minutes']} min). "
-                "Run Unlock Code again then. Still want it?")}
-        unlock = row["requested_at"] + delay
-        if state == "waiting":
-            mins = max(int((unlock - now).total_seconds() // 60) + 1, 1)
-            return {"status": "waiting", "summary": f"Not yet. {mins} min left (unlocks at {_local(unlock)})."}
-        closes = unlock + REVEAL_WINDOW
-        return {"status": "open", "summary": f"Code: {row['secret']}\n(Visible until {_local(closes)}, then the wait restarts.)"}
+                f"OK. I'll text you the code at {_local(now + delay)} ({row['delay_minutes']} min). "
+                "If this was an impulse, it'll pass. If you really need it, it's on the way.")}
+    unlock = row["requested_at"] + delay
+    mins = max(int((unlock - now).total_seconds() // 60) + 1, 1)
+    return {"status": state, "summary": f"Already requested. The code texts you at {_local(unlock)} (~{mins} min)."}
+
+
+async def _file_rotate_task(name: str) -> None:
+    if not FLIGHTDECK_INGEST_KEY:
+        log.warning("timelock: no FLIGHTDECK_INGEST_KEY; rotate task not filed")
+        return
+    try:
+        async with httpx.AsyncClient(timeout=10) as client:
+            resp = await client.post(
+                f"{FLIGHTDECK_URL.rstrip('/')}/api/ingest/capture",
+                headers={"X-API-Key": FLIGHTDECK_INGEST_KEY},
+                json={
+                    "project": ROTATE_PROJECT, "type": "task", "priority": "high",
+                    "tags": ["screen-time", "rotate-passcode"],
+                    "title": "Rotate the Screen Time passcode (the old one was used)",
+                    "body": (
+                        f"The time lock {name!r} texted Nathan his Screen Time passcode, so that code is burned. "
+                        "Agents: bring this up at the start of every session until it's done. Nathan asked to be "
+                        "peer-pressured into it. Rotation: generate a new random 4-digit code (never show it), "
+                        "PUT /api/timelock/screen-time, then on the phone (iPhone Mirroring) go to Settings, Screen Time, "
+                        "Change Screen Time Passcode, using the old code from the time_lock row in the KPI DB and the new "
+                        "one. See backend/app/routers/timelock.py."),
+                })
+            if resp.status_code >= 300:
+                log.error("timelock: flightdeck capture failed %s %s", resp.status_code, resp.text[:200])
+    except httpx.HTTPError as exc:
+        log.error("timelock: flightdeck unreachable: %s", exc)
+
+
+async def deliver_due() -> str:
+    """Supervised loop body: text any secret whose countdown has finished."""
+    if not kpi._KPI_POOL:
+        return "skip: no pool"
+    now = datetime.now(timezone.utc)
+    async with kpi._KPI_POOL.acquire() as conn:
+        rows = await conn.fetch(
+            "SELECT name, secret FROM time_lock WHERE requested_at IS NOT NULL "
+            "AND requested_at + make_interval(mins => delay_minutes) <= $1", now)
+        for r in rows:
+            # Clear the request first so a crash mid-send can't double-text.
+            await conn.execute(
+                "UPDATE time_lock SET requested_at = NULL, last_sent_at = $2 WHERE name = $1", r["name"], now)
+            await imessage_service.send_alert(
+                f"Your Screen Time code: {r['secret']}\n"
+                "Heads up: this code is now burned. Your AIs will bug you until you rotate it.")
+            await _file_rotate_task(r["name"])
+            log.info("timelock: delivered %s", r["name"])
+    return f"delivered {len(rows)}"
 
 
 class SetRequest(BaseModel):

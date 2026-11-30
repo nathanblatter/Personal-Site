@@ -10,6 +10,4 @@ def test_lock_state_lifecycle():
     assert tl.lock_state(None, D, T0) == "idle"
     assert tl.lock_state(T0, D, T0 + timedelta(minutes=5)) == "waiting"
     assert tl.lock_state(T0, D, T0 + timedelta(minutes=19, seconds=59)) == "waiting"
-    assert tl.lock_state(T0, D, T0 + timedelta(minutes=20)) == "open"
-    assert tl.lock_state(T0, D, T0 + timedelta(minutes=34)) == "open"
-    assert tl.lock_state(T0, D, T0 + timedelta(minutes=35)) == "idle"   # window closed -> restart
+    assert tl.lock_state(T0, D, T0 + timedelta(minutes=20)) == "due"

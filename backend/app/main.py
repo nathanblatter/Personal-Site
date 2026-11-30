@@ -174,6 +174,10 @@ async def _periodic_weight_reminder():
     return await kpi.send_weight_reminders()
 
 
+async def _periodic_timelock():
+    return await timelock.deliver_due()
+
+
 async def _periodic_journal_reminder():
     return await journal.send_journal_reminder()
 
@@ -196,6 +200,7 @@ async def lifespan(app: FastAPI):
         asyncio.create_task(_supervised("church_reminder", _periodic_church_reminder, 600)),
         asyncio.create_task(_supervised("weight_reminder", _periodic_weight_reminder, 300)),
         asyncio.create_task(_supervised("journal_reminder", _periodic_journal_reminder, 600)),
+        asyncio.create_task(_supervised("timelock", _periodic_timelock, 30)),
     ]
     _read_index_html()
     yield
