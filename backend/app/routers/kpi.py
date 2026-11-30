@@ -207,6 +207,29 @@ async def init_kpi_db() -> None:
         await conn.execute(
             "ALTER TABLE location_log ADD COLUMN IF NOT EXISTS state TEXT"
         )
+        # Weekly Screen Time snapshots (iPhone keeps only ~3 weeks, so they're captured
+        # by hand/agent from Settings > Screen Time and kept here for long-term trends).
+        await conn.execute("""
+            CREATE TABLE IF NOT EXISTS screen_time_week (
+                week_start          DATE NOT NULL,
+                device              TEXT NOT NULL DEFAULT 'iphone',
+                avg_daily_min       INTEGER,
+                total_min           INTEGER,
+                pct_vs_prev         NUMERIC,
+                categories          JSONB,
+                top_apps            JSONB,
+                pickups_avg         INTEGER,
+                pickups_total       INTEGER,
+                pickups_peak        TEXT,
+                first_after_pickup  JSONB,
+                notifications_avg   INTEGER,
+                notification_top    JSONB,
+                partial             BOOLEAN NOT NULL DEFAULT FALSE,
+                notes               TEXT,
+                captured_at         TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                PRIMARY KEY (week_start, device)
+            )
+        """)
 
 
 async def close_kpi_db() -> None:
