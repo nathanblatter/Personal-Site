@@ -18,6 +18,9 @@ import redis.asyncio as aioredis
 log = logging.getLogger(__name__)
 
 REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379")
+# Site-role servers keep their own Redis, so an admin edit on another server cannot
+# bust this one's cache; capping the TTL bounds how stale a page can be. 0 = no cap.
+CACHE_MAX_TTL = int(os.getenv("CACHE_MAX_TTL", "0") or 0)
 
 
 class RedisCache:
@@ -40,6 +43,8 @@ class RedisCache:
     async def set(self, key: str, value: Any, ttl: int = 300) -> None:
         try:
             r = await self._conn()
+            if CACHE_MAX_TTL:
+                ttl = min(ttl, CACHE_MAX_TTL)
             await r.set(f"cache:{key}", json.dumps(value, default=str), ex=ttl)
         except Exception:
             log.debug("cache set failed key=%s", key)

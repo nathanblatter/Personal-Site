@@ -182,9 +182,23 @@ async def _periodic_journal_reminder():
     return await journal.send_journal_reminder()
 
 
+# APP_ROLE=site runs the public site only (the load-balanced copies off the mini):
+# no KPI/journal databases, no personal routes, and none of the periodic jobs, so a
+# reminder is sent by exactly one server. The mini runs the default, "all".
+APP_ROLE = os.getenv("APP_ROLE", "all").strip().lower()
+SITE_ONLY = APP_ROLE == "site"
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     assert_secure_secrets()  # fail closed in prod if JWT/admin/MinIO secrets are defaults
+    if SITE_ONLY:
+        _tasks = [asyncio.create_task(github.warmup())]
+        _read_index_html()
+        yield
+        for t in _tasks:
+            t.cancel()
+        return
     await kpi.init_kpi_db()
     await food.init_food_db()
     await spiritual.init_spiritual_db()
@@ -353,21 +367,11 @@ app.include_router(github.router, prefix=API_PREFIX)
 app.include_router(analytics.router)
 app.include_router(links.router)
 app.include_router(seo.router)
-app.include_router(kpi.router, prefix=API_PREFIX)
 app.include_router(bug_report.router, prefix=API_PREFIX)
-app.include_router(kpi.health_ingest_router, prefix="/api")
-app.include_router(food.router, prefix="/api")  # phone Shortcuts food log
-app.include_router(spiritual.router, prefix="/api")  # phone Shortcuts church/scripture
-app.include_router(timelock.router, prefix="/api")  # time-locked Screen Time passcode
-app.include_router(kpi.church_link_router)
-app.include_router(kpi.weight_link_router)
-app.include_router(journal.router)  # top-level /journal/{token}, no /api prefix
-app.include_router(claude_usage.router, prefix=API_PREFIX)
 app.include_router(home.router, prefix=API_PREFIX)
 app.include_router(about_page.router, prefix=API_PREFIX)
 app.include_router(contact_page.router, prefix=API_PREFIX)
 app.include_router(status.router, prefix=f"{API_PREFIX}/status")
-app.include_router(solar.router, prefix=f"{API_PREFIX}/solar")
 app.include_router(testimonial_requests.router)
 app.include_router(rss.router)
 app.include_router(resume.router, prefix=API_PREFIX)
@@ -382,6 +386,21 @@ app.include_router(services.router, prefix=API_PREFIX)
 app.include_router(privacy.router, prefix=API_PREFIX)
 app.include_router(quick_update.router, prefix=API_PREFIX)
 app.include_router(personal_photos.router, prefix=API_PREFIX)
+
+# Personal services (KPI, journal, phone Shortcuts, Claude usage, solar) live on the
+# mini only. Site-role servers do not mount them; their edge proxy sends these paths
+# to the mini (backend/deploy/site-node/Caddyfile keeps the matching path list).
+if not SITE_ONLY:
+    app.include_router(kpi.router, prefix=API_PREFIX)
+    app.include_router(kpi.health_ingest_router, prefix="/api")
+    app.include_router(food.router, prefix="/api")  # phone Shortcuts food log
+    app.include_router(spiritual.router, prefix="/api")  # phone Shortcuts church/scripture
+    app.include_router(timelock.router, prefix="/api")  # time-locked Screen Time passcode
+    app.include_router(kpi.church_link_router)
+    app.include_router(kpi.weight_link_router)
+    app.include_router(journal.router)  # top-level /journal/{token}, no /api prefix
+    app.include_router(claude_usage.router, prefix=API_PREFIX)
+    app.include_router(solar.router, prefix=f"{API_PREFIX}/solar")
 
 
 _SECURITY_TXT = """\

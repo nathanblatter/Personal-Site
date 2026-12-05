@@ -5,7 +5,9 @@ services:
     image: backend-api:latest
     env_file: .env.prod
     environment:
-      DATABASE_URL: postgresql+asyncpg://postgres:postgres@host.docker.internal:5432/portfolio
+      # DATABASE_URL (the site database) comes from .env.prod: since 2026-12-04 it is
+      # Cloud SQL, reached through the cloudsql-proxy service below. KPI and journal
+      # stay on the mini's Postgres.
       DATABASE_URL_KPI: postgresql://postgres:postgres@host.docker.internal:5432/kpi
       DATABASE_URL_JOURNAL: postgresql://postgres:postgres@host.docker.internal:5432/journal
       STATIC_DIR: /dist
@@ -33,6 +35,23 @@ services:
     networks:
       - portfolio
       - docker-services
+
+  # Encrypted, IAM-authenticated path to the site database (Cloud SQL `portfolio-pg`).
+  # The key is a service account limited to roles/cloudsql.client; it lives next to
+  # .env.prod in .cloudsql/ and is never in the repo.
+  cloudsql-proxy:
+    image: gcr.io/cloud-sql-connectors/cloud-sql-proxy:2.28.2
+    command:
+      - --address=0.0.0.0
+      - --port=5432
+      - --credentials-file=/secrets/sa-key.json
+      - --enable-builtin-metrics=false
+      - byu-is560-kali-nzb22:us-west3:portfolio-pg
+    volumes:
+      - ./.cloudsql/sa-key.json:/secrets/sa-key.json:ro
+    restart: unless-stopped
+    networks:
+      - portfolio
 
   journal-worker:
     image: backend-worker:latest
