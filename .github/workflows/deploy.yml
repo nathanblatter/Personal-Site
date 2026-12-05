@@ -121,3 +121,16 @@ jobs:
           docker exec "$NEW_CONTAINER" python seed.py
 
           echo "Zero-downtime deploy complete!"
+
+      # The mini (above) is one of three servers behind the Cloudflare tunnel. Roll the
+      # same checkout and the same built frontend to the others, one at a time, each
+      # gated on its own health check. A failure here leaves that server on the
+      # previous build and still serving, and turns this run red.
+      - name: Deploy site servers (iMac NAS, GCP)
+        run: |
+          failed=""
+          while IFS= read -r node; do
+            case "$node" in ''|'#'*) continue ;; esac
+            REPO="$GITHUB_WORKSPACE" bash scripts/deploy-site-node.sh "$node" </dev/null || failed="$failed $node"
+          done < backend/deploy/site-node/nodes
+          if [ -n "$failed" ]; then echo "::error::site server deploy failed:$failed"; exit 1; fi

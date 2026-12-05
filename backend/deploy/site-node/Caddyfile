@@ -1,0 +1,54 @@
+# Edge proxy on a site server (iMac NAS, GCP VM). The Cloudflare tunnel sends every
+# request here as http://api:8000.
+#
+#   personal paths      -> the mini only (KPI, journal, phone Shortcuts, Claude usage,
+#                          solar: they are not mounted on site servers)
+#   writes and sign-in  -> the mini first, so its jobs, cache and mail see them;
+#                          this server if the mini is down
+#   everything else     -> this server first, the mini if the local app is down
+#
+# Keep the personal list in step with the `if not SITE_ONLY` block in app/main.py.
+{
+	auto_https off
+	servers {
+		trusted_proxies static private_ranges
+	}
+}
+
+(balance) {
+	lb_policy first
+	lb_try_duration 4s
+	lb_try_interval 250ms
+	health_uri /api/v1/status/healthz
+	health_interval 10s
+	health_timeout 4s
+	fail_duration 20s
+}
+
+:8000 {
+	@personal path /api/v1/kpi /api/v1/kpi/* /api/v1/claude /api/v1/claude/* /api/v1/solar /api/v1/solar/* /api/food /api/food/* /api/spiritual /api/spiritual/* /api/timelock /api/timelock/* /api/health-ingest /api/instagram-pickup /api/location /api/prayer /api/shortcut-ingest /api/temple /api/workout /journal/* /c/* /w/*
+	handle @personal {
+		reverse_proxy {$MINI_ORIGIN}
+	}
+
+	@minifirst {
+		not method GET HEAD OPTIONS
+	}
+	@auth path /api/v1/auth/*
+	handle @minifirst {
+		reverse_proxy {$MINI_ORIGIN} app:8000 {
+			import balance
+		}
+	}
+	handle @auth {
+		reverse_proxy {$MINI_ORIGIN} app:8000 {
+			import balance
+		}
+	}
+
+	handle {
+		reverse_proxy app:8000 {$MINI_ORIGIN} {
+			import balance
+		}
+	}
+}

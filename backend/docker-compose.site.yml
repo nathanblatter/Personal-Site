@@ -1,0 +1,74 @@
+name: portfolio-site
+
+# A load-balanced copy of the public site, off the mini (iMac NAS, GCP VM).
+# Runs the same image as the mini in APP_ROLE=site: no KPI/journal, no periodic jobs.
+# Cloudflare's tunnel routes nathanblatter.com to http://api:8000 on whichever
+# connector takes the request; here `api` is the edge proxy, which serves public reads
+# locally and sends personal paths and writes to the mini over Tailscale.
+# Deployed by scripts/deploy-site-node.sh; secrets live beside it in .env.site and
+# .cloudsql/ on each server, never in the repo.
+services:
+  app:
+    image: backend-api:latest
+    env_file: .env.site
+    environment:
+      APP_ROLE: site
+      STATIC_DIR: /dist
+      REDIS_URL: redis://redis:6379
+      CACHE_MAX_TTL: "60"
+      # Mini services, over Tailscale. Unreachable when the mini is down: images that
+      # are not cached and outbound mail then fail, pages still render.
+      MINIO_ENDPOINT: 100.79.61.79:9000
+      MINIO_BUCKET: portfolio
+      EMAIL_API_URL: http://100.79.61.79:4500
+      CONTACT_TO_EMAIL: nzb22@byu.edu
+      TZ: America/Denver
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/v1/status/healthz')"]
+      interval: 10s
+      timeout: 10s
+      retries: 6
+      start_period: 30s
+    depends_on:
+      - redis
+      - cloudsql-proxy
+
+  redis:
+    image: redis:7-alpine
+    command: redis-server --save "" --appendonly no --maxmemory 128mb --maxmemory-policy allkeys-lru
+    restart: unless-stopped
+
+  cloudsql-proxy:
+    image: gcr.io/cloud-sql-connectors/cloud-sql-proxy:2.28.2
+    command:
+      - --address=0.0.0.0
+      - --port=5432
+      - --credentials-file=/secrets/sa-key.json
+      - --enable-builtin-metrics=false
+      - byu-is560-kali-nzb22:us-west3:portfolio-pg
+    volumes:
+      - ./.cloudsql/sa-key.json:/secrets/sa-key.json:ro
+    restart: unless-stopped
+
+  edge:
+    image: caddy:2-alpine
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+    environment:
+      MINI_ORIGIN: 100.79.61.79:8891
+    restart: unless-stopped
+    depends_on:
+      - app
+    networks:
+      default:
+        aliases:
+          - api   # the tunnel's ingress target, same name as on the mini
+
+  tunnel:
+    image: cloudflare/cloudflared:2026.10.3
+    env_file: .env.site
+    command: tunnel --no-autoupdate run
+    restart: unless-stopped
+    depends_on:
+      - edge
