@@ -1,3 +1,4 @@
 # Load-balanced site servers, one SSH target per line, rolled in this order by
 # deploy.yml after the mini. All are reached over Tailscale from the mini's runner.
 nathan@100.126.147.122
+nathanblatter@100.69.155.119
