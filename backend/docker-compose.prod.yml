@@ -33,8 +33,10 @@ services:
       retries: 6
       start_period: 30s
     networks:
-      - portfolio
-      - docker-services
+      portfolio:
+        aliases:
+          - site-api   # the edge's name for this service; see `edge` below
+      docker-services:
 
   # Encrypted, IAM-authenticated path to the site database (Cloud SQL `portfolio-pg`).
   # The key is a service account limited to roles/cloudsql.client; it lives next to
@@ -86,9 +88,29 @@ services:
     command: tunnel --no-autoupdate run
     restart: unless-stopped
     depends_on:
-      - api
+      - edge
     networks:
-      - portfolio
+      - front
+
+  # Edge proxy between the tunnel and the api, the mini's half of what
+  # deploy/site-node/Caddyfile does on the other servers. Cloudflare's tunnel sends
+  # every request to http://api:8000 on whichever connector takes it; on the `front`
+  # network that name is this proxy. It serves from the local api and, when that is
+  # down or still starting, from the site servers over Tailscale, so a dead api on the
+  # mini no longer means a 502 for every visitor routed here (2026-12-06 failure test).
+  # Personal paths that land on a site server come straight back to the mini on :8891
+  # (health-probe below), which has no fallback, so nothing can loop.
+  edge:
+    image: caddy:2-alpine
+    configs:
+      - source: edge_caddyfile
+        target: /etc/caddy/Caddyfile
+    restart: unless-stopped
+    networks:
+      portfolio:
+      front:
+        aliases:
+          - api   # the tunnel's ingress target
 
   # Tiny reverse-proxy exposing the api's health check on the mini's Tailscale
   # IP so the iMac failover watcher can probe THIS origin directly (not via the
@@ -110,8 +132,31 @@ services:
 volumes:
   whisper_models:
 
+configs:
+  # Upstreams in order: this server's api, the GCP site server, the iMac. Keep the two
+  # addresses in step with deploy/site-node/nodes (port 8895 is each server's edge).
+  edge_caddyfile:
+    content: |
+      {
+        auto_https off
+        admin off
+      }
+      :8000 {
+        reverse_proxy site-api:8000 100.69.155.119:8895 100.126.147.122:8895 {
+          lb_policy first
+          lb_try_duration 4s
+          lb_try_interval 250ms
+          health_uri /api/v1/status/healthz
+          health_interval 10s
+          health_timeout 4s
+          fail_duration 20s
+        }
+      }
+
 networks:
   portfolio:
+  # Only the tunnel and the edge: here `api` means the edge.
+  front:
   docker-services:
     external: true
     name: docker-services_default

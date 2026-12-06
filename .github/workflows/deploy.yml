@@ -72,11 +72,6 @@ jobs:
           fi
 
           # Scale up: start new container alongside old
-          # Roll the tunnel only when its image/config changed (a cloudflared
-          # security bump, say). --no-deps keeps compose off the app replicas,
-          # and the tunnel publishes no host port, so this is safe here.
-          docker compose $COMPOSE_ARGS up -d --no-deps tunnel
-
           echo "Scaling up to 2 replicas..."
           docker compose $COMPOSE_ARGS up -d --scale api=2 --no-recreate
 
@@ -119,6 +114,26 @@ jobs:
 
           # Run seed on new container
           docker exec "$NEW_CONTAINER" python seed.py
+
+          # Edge proxy, then the tunnel, each only when its image/config changed
+          # (--no-deps keeps compose off the app replicas; neither publishes a host
+          # port). The tunnel reaches the api through the edge, so the edge must
+          # answer before the tunnel is touched; if it does not, the run stops here
+          # with the running tunnel left as it was.
+          docker compose $COMPOSE_ARGS up -d --no-deps edge
+          EDGE_OK=false
+          for i in $(seq 1 15); do
+            if docker compose $COMPOSE_ARGS exec -T edge wget -q -O /dev/null -T 5 http://localhost:8000/api/v1/status/healthz; then
+              EDGE_OK=true; break
+            fi
+            sleep 2
+          done
+          if [ "$EDGE_OK" != "true" ]; then
+            echo "ERROR: edge proxy is not serving the api; tunnel left untouched"
+            docker compose $COMPOSE_ARGS logs --tail 20 edge
+            exit 1
+          fi
+          docker compose $COMPOSE_ARGS up -d --no-deps tunnel
 
           echo "Zero-downtime deploy complete!"
 

@@ -57,6 +57,11 @@ services:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
     environment:
       MINI_ORIGIN: 100.79.61.79:8891
+    # The mini's edge proxy falls back to this one over Tailscale when the mini's api is
+    # down. It serves nothing the public site does not; the GCP firewall keeps the
+    # port off the internet.
+    ports:
+      - "8895:8000"
     restart: unless-stopped
     depends_on:
       - app
