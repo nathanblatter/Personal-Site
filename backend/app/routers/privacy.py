@@ -180,6 +180,35 @@ def _build_sections() -> list[dict]:
         ],
     })
 
+    # --- Text messages (A2P 10DLC disclosures; carriers review this section) ---
+    sms_number = (os.getenv("SMS_PROGRAM_NUMBER") or "").strip()
+    if sms_number:
+        sections.append({
+            "id": "sms",
+            "heading": "Text Messages (SMS)",
+            "paragraphs": [
+                f"{DEFAULT_OWNER} sends and receives text messages from {sms_number}, "
+                "sometimes through an automated assistant acting on his behalf. "
+                "Texts go only to people who have agreed to receive them:",
+            ],
+            "bullets": [
+                "People who text this number first get replies in that conversation.",
+                "Businesses that agree, during a call from this number, to receive "
+                "a follow-up text (for example a confirmation or the details they asked for).",
+                "Consulting clients who give their mobile number and agree to texts "
+                "about appointments, invoices, payments, and project updates.",
+                "Friends, family, and contacts who have given their number and "
+                "agreed to texts from this number.",
+            ],
+            "footnote": "Message frequency varies. Message and data rates may apply. "
+                        "Reply STOP at any time to stop receiving texts, or HELP for "
+                        "help; you can also ask to stop through the contact page. "
+                        "Mobile phone numbers and text-messaging consent are never "
+                        "sold or shared with third parties or affiliates for marketing "
+                        "or promotional purposes. Mobile carriers are not liable for "
+                        "delayed or undelivered messages.",
+        })
+
     # --- Third-party services ---
     third_parties = [
         {"name": "Google Fonts", "url": "https://policies.google.com/privacy",
@@ -193,6 +222,11 @@ def _build_sections() -> list[dict]:
         third_parties.append(
             {"name": "Zoom", "url": "https://www.zoom.com/en/trust/privacy/",
              "note": "If you book a call, a meeting is created through Zoom. The name, email, and topic you provide are shared with Zoom solely to set up and host that meeting."}
+        )
+    if sms_number:
+        third_parties.append(
+            {"name": "Twilio", "url": "https://www.twilio.com/en-us/legal/privacy",
+             "note": "Text messages to and from this site's number are carried by Twilio. Twilio processes the phone numbers and message content only to deliver them."}
         )
     sections.append({
         "id": "third-parties",

@@ -5,7 +5,7 @@ import { api, type PrivacyResponse, type PrivacySection } from '../lib/api'
 
 function SectionBlock({ section }: { section: PrivacySection }) {
   return (
-    <section className="space-y-3">
+    <section id={section.id} className="space-y-3 scroll-mt-24">
       <h2 className="font-sans font-semibold text-ink text-xl">{section.heading}</h2>
       {section.paragraphs?.map((p, i) => (
         <p key={i}>{p}</p>
@@ -112,6 +112,12 @@ export default function Privacy() {
     }
   }, [])
 
+  // Sections arrive after the first paint, so jump to /privacy#<id> once they render.
+  useEffect(() => {
+    const id = decodeURIComponent(window.location.hash.slice(1))
+    if (data && id) document.getElementById(id)?.scrollIntoView()
+  }, [data])
+
   return (
     <section className="py-16 md:py-24 min-h-screen">
       <div className="max-w-[720px] w-full mx-auto px-6">
@@ -133,7 +139,7 @@ export default function Privacy() {
           <PrivacySkeleton />
         ) : data ? (
           <div className="prose-custom space-y-10 text-steel leading-relaxed">
-            <section className="space-y-3">
+            <section id="overview" className="space-y-3 scroll-mt-24">
               <h2 className="font-sans font-semibold text-ink text-xl">Overview</h2>
               <p>{data.overview}</p>
             </section>
@@ -142,7 +148,7 @@ export default function Privacy() {
               <SectionBlock key={s.id} section={s} />
             ))}
 
-            <section className="space-y-3">
+            <section id="contact" className="space-y-3 scroll-mt-24">
               <h2 className="font-sans font-semibold text-ink text-xl">Contact</h2>
               <p>
                 Questions about this policy?{' '}
