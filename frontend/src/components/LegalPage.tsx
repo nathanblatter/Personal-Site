@@ -11,21 +11,34 @@ interface LegalPageProps {
   errorText: string
 }
 
+// Carriers require the SMS keywords STOP and HELP to appear in bold (A2P 10DLC review).
+function withKeywords(text: string) {
+  return text.split(/\b(STOP|HELP)\b/).map((part, i) =>
+    part === 'STOP' || part === 'HELP' ? (
+      <strong key={i} className="text-ink">
+        {part}
+      </strong>
+    ) : (
+      part
+    ),
+  )
+}
+
 function SectionBlock({ section }: { section: PrivacySection }) {
   return (
     <section id={section.id} className="space-y-3 scroll-mt-24">
       <h2 className="font-sans font-semibold text-ink text-xl">{section.heading}</h2>
       {section.paragraphs?.map((p, i) => (
-        <p key={i}>{p}</p>
+        <p key={i}>{withKeywords(p)}</p>
       ))}
       {section.bullets && section.bullets.length > 0 && (
         <ul className="list-disc list-inside space-y-1 pl-2 text-sm">
           {section.bullets.map((b, i) => (
-            <li key={i}>{b}</li>
+            <li key={i}>{withKeywords(b)}</li>
           ))}
         </ul>
       )}
-      {section.footnote && <p>{section.footnote}</p>}
+      {section.footnote && <p>{withKeywords(section.footnote)}</p>}
       {section.table && (
         <div className="overflow-x-auto">
           <table className="w-full text-sm border-collapse">
