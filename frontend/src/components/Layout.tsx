@@ -233,6 +233,12 @@ export default function Layout() {
             >
               Privacy
             </Link>
+            <Link
+              to="/terms"
+              className="font-mono text-xs text-steel hover:text-blue transition-colors"
+            >
+              Terms
+            </Link>
           </div>
         </div>
       </footer>

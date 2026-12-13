@@ -42,6 +42,6 @@ async def upsert_content(
     await db.commit()
     await db.refresh(row)
     # Aggregate pages assembled from site-content bust their cache on edit.
-    if key == "privacy":
-        await cache.delete("page:privacy")
+    if key in ("privacy", "terms"):
+        await cache.delete(f"page:{key}")
     return row

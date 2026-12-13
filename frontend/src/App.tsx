@@ -7,6 +7,7 @@ import Skeleton from './components/Skeleton'
 import Home from './pages/Home'
 import NotFound from './pages/NotFound'
 const Privacy = lazy(() => import('./pages/Privacy'))
+const Terms = lazy(() => import('./pages/Terms'))
 
 const Projects = lazy(() => import('./pages/Projects'))
 const CaseStudy = lazy(() => import('./pages/CaseStudy'))
@@ -78,6 +79,7 @@ function App() {
           <Route path="/blog" element={<Suspense fallback={<PageFallback />}><Blog /></Suspense>} />
           <Route path="/blog/:slug" element={<Suspense fallback={<PageFallback />}><BlogPost /></Suspense>} />
           <Route path="/privacy" element={<Suspense fallback={<PageFallback />}><Privacy /></Suspense>} />
+          <Route path="/terms" element={<Suspense fallback={<PageFallback />}><Terms /></Suspense>} />
           <Route path="*" element={<NotFound />} />
         </Route>
         <Route path="/admin" element={<Suspense fallback={<PageFallback />}><Admin /></Suspense>} />

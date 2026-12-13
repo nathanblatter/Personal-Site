@@ -1263,6 +1263,10 @@ export const api = {
     get: () => request<PrivacyResponse>('GET', '/privacy'),
   },
 
+  terms: {
+    get: () => request<PrivacyResponse>('GET', '/terms'),
+  },
+
   search: (q: string) =>
     request<{ results: SearchResult[] }>('GET', `/search?q=${encodeURIComponent(q)}`),
 

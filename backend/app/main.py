@@ -21,7 +21,7 @@ from sqlalchemy import select
 
 from app.auth import assert_secure_secrets, require_auth
 
-from app.routers import projects, skills, experience, about, contact, auth, blog, internships, storage, github, analytics, links, seo, kpi, claude_usage, home, about_page, contact_page, status, solar, testimonial_requests, rss, resume, bookings, bio, crm, bug_report, newsletter, site_content, health, search, journal, services, privacy, quick_update, personal_photos, food, spiritual, timelock
+from app.routers import projects, skills, experience, about, contact, auth, blog, internships, storage, github, analytics, links, seo, kpi, claude_usage, home, about_page, contact_page, status, solar, testimonial_requests, rss, resume, bookings, bio, crm, bug_report, newsletter, site_content, health, search, journal, services, privacy, terms, quick_update, personal_photos, food, spiritual, timelock
 from app.routers.claude_usage import _do_snapshot as _claude_snapshot
 from app.cache import cache as _cache
 from app.database import AsyncSessionLocal
@@ -103,7 +103,7 @@ _STATIC_OG: dict[str, dict[str, str]] = {
     },
 }
 
-_SKIP_CACHE = frozenset({"/auth", "/internships", "/storage", "/kpi", "/links", "/claude", "/status", "/solar", "/testimonial", "/bookings", "/bio", "/newsletter", "/site-content", "/health", "/privacy", "/quick-update", "/resume/variants", "/crm"})
+_SKIP_CACHE = frozenset({"/auth", "/internships", "/storage", "/kpi", "/links", "/claude", "/status", "/solar", "/testimonial", "/bookings", "/bio", "/newsletter", "/site-content", "/health", "/privacy", "/terms", "/quick-update", "/resume/variants", "/crm"})
 
 # Known bot user-agent patterns for OG tag injection
 BOT_PATTERN = re.compile(
@@ -384,6 +384,7 @@ app.include_router(health.router, prefix=API_PREFIX)
 app.include_router(search.router, prefix=API_PREFIX)
 app.include_router(services.router, prefix=API_PREFIX)
 app.include_router(privacy.router, prefix=API_PREFIX)
+app.include_router(terms.router, prefix=API_PREFIX)
 app.include_router(quick_update.router, prefix=API_PREFIX)
 app.include_router(personal_photos.router, prefix=API_PREFIX)
 
@@ -723,7 +724,7 @@ async def _preload_html(route: str, html: str) -> str:
 # don't index junk URLs and monitoring sees misses (was a 200 "soft 404").
 _SPA_ROUTES = re.compile(
     r"^(|about|projects|projects/[^/]+|now|uses|status|services|contact|resume|blog|blog/[^/]+"
-    r"|privacy|admin|admin/login|testimonial/[^/]+|linkinbio|invoice/[^/]+|quick-update/[^/]+|contract/[^/]+)$"
+    r"|privacy|terms|admin|admin/login|testimonial/[^/]+|linkinbio|invoice/[^/]+|quick-update/[^/]+|contract/[^/]+)$"
 )
 
 
