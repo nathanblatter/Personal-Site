@@ -193,12 +193,19 @@ def _build_sections() -> list[dict]:
             ],
             "bullets": [
                 "People who text this number first get replies in that conversation.",
-                "Businesses that agree, during a call from this number, to receive "
-                "a follow-up text (for example a confirmation or the details they asked for).",
+                "Businesses called from this number, only if they say yes on the call "
+                "when asked, in these exact words: \"One last thing: may "
+                f"{DEFAULT_OWNER}'s assistant send a text message to this number about "
+                "this call? Message and data rates may apply, and you can reply STOP at "
+                "any time to opt out.\" A business that says no, or does not answer, "
+                "is not texted.",
                 "Consulting clients who give their mobile number and agree to texts "
                 "about appointments, invoices, payments, and project updates.",
-                "Friends, family, and contacts who have given their number and "
-                "agreed to texts from this number.",
+                "Friends, family, and contacts whom "
+                f"{DEFAULT_OWNER} asks, in person or on a call, in these exact words: "
+                f"\"Is it okay if I text you from my business line, {sms_number}? "
+                "Message and data rates may apply, and you can reply STOP anytime to "
+                "opt out.\" Only those who say yes are texted.",
             ],
             "footnote": "Message frequency varies. Message and data rates may apply. "
                         "Reply STOP at any time to stop receiving texts, or HELP for "
