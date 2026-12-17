@@ -755,7 +755,10 @@ async def send_church_reminder(force: bool = False) -> str:
     checks for manual end-to-end testing.
     """
     global _last_church_reminder
-    now = datetime.now(LOCAL_TZ)
+    # Sunday 5pm where Nathan is, not where the mini is: the same location-based
+    # lookup the journal reminder uses (falls back to the static zone on failure).
+    from app.routers import journal  # local import: journal owns the lookup
+    now = datetime.now(await journal.resolve_local_tz())
     today = now.date()
 
     if not force:
