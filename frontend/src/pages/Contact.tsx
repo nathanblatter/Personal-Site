@@ -6,7 +6,6 @@ import SectionHeader from '../components/SectionHeader'
 import { api, type SocialResponse, type ContactMetaResponse, type ContactSubmitRequest, type AvailableSlot, type BookingSettingsResponse } from '../lib/api'
 import { track } from '../lib/track'
 import { getIcon } from '../lib/iconMap'
-import { useFailover } from '../lib/useFailover'
 
 const DAY_NAMES = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
 const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
@@ -50,7 +49,6 @@ function BookACall() {
   const [bookingError, setBookingError] = useState<string | null>(null)
   const [dateOffset, setDateOffset] = useState(0)
   const [settingsLoading, setSettingsLoading] = useState(true)
-  const failover = useFailover()
 
   useEffect(() => {
     api.bookings.settingsPublic()
@@ -89,7 +87,7 @@ function BookACall() {
 
   const handleBookingSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!selectedSlot || failover) return
+    if (!selectedSlot) return
     setBookingLoading(true)
     setBookingError(null)
     try {
@@ -366,11 +364,11 @@ function BookACall() {
 
                   <button
                     type="submit"
-                    disabled={bookingLoading || failover}
+                    disabled={bookingLoading}
                     className="group w-full flex items-center justify-center gap-3 px-6 py-3.5 bg-blue text-white font-mono text-sm font-semibold rounded-xl hover:bg-blue-dim transition-colors shadow-lg shadow-blue/20 disabled:opacity-60 disabled:cursor-not-allowed"
                   >
-                    {failover ? 'Booking paused — running from backup' : bookingLoading ? 'Requesting...' : 'Request Call'}
-                    {!bookingLoading && !failover && <Calendar size={14} className="group-hover:scale-110 transition-transform" />}
+                    {bookingLoading ? 'Requesting...' : 'Request Call'}
+                    {!bookingLoading && <Calendar size={14} className="group-hover:scale-110 transition-transform" />}
                   </button>
                 </div>
               </motion.form>
@@ -394,7 +392,6 @@ export default function Contact() {
   const [submitted, setSubmitted] = useState(false)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const failover = useFailover()
 
   useEffect(() => {
     api.contactPage.get()
@@ -404,7 +401,6 @@ export default function Contact() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (failover) return
     setLoading(true)
     setError(null)
     try {
@@ -546,18 +542,13 @@ export default function Contact() {
                 {error && (
                   <p className="font-mono text-xs text-red-500">{error}</p>
                 )}
-                {failover && (
-                  <p className="font-mono text-xs text-steel">
-                    Messaging is paused while the site runs from backup. Reach me via the links on the left, or try again shortly.
-                  </p>
-                )}
                 <button
                   type="submit"
-                  disabled={loading || failover}
+                  disabled={loading}
                   className="group w-full flex items-center justify-center gap-3 px-6 py-3.5 bg-blue text-white font-mono text-sm font-semibold rounded-xl hover:bg-blue-dim transition-colors shadow-lg shadow-blue/20 disabled:opacity-60 disabled:cursor-not-allowed"
                 >
-                  {failover ? 'Messaging paused' : loading ? 'Sending...' : 'Send Message'}
-                  {!loading && !failover && <Send size={14} className="group-hover:translate-x-1 group-hover:-translate-y-1 transition-transform" />}
+                  {loading ? 'Sending...' : 'Send Message'}
+                  {!loading && <Send size={14} className="group-hover:translate-x-1 group-hover:-translate-y-1 transition-transform" />}
                 </button>
               </form>
             )}

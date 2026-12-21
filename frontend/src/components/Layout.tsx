@@ -5,7 +5,6 @@ import { Menu, X, Sun, Moon, Search } from 'lucide-react'
 import { useTheme } from '../lib/useTheme'
 import BugReport from './BugReport'
 import SearchPalette from './SearchPalette'
-import FailoverBanner from './FailoverBanner'
 
 // Services is deliberately unlinked (nav 2026-08-06, footer 2026-09-19) until the
 // seeded placeholder pricing is replaced — the page stays reachable by URL, noindexed.
@@ -245,7 +244,6 @@ export default function Layout() {
 
       <SearchPalette open={searchOpen} onClose={() => setSearchOpen(false)} />
       <BugReport />
-      <FailoverBanner />
     </div>
   )
 }

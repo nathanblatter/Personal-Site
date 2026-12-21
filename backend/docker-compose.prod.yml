@@ -113,8 +113,8 @@ services:
           - api   # the tunnel's ingress target
 
   # Tiny reverse-proxy exposing the api's health check on the mini's Tailscale
-  # IP so the iMac failover watcher can probe THIS origin directly (not via the
-  # public CNAME, which points at the iMac during failover). Proxies by service
+  # IP. Built for the iMac failover watcher, which was retired 2026-12-21; nothing
+  # is known to probe it now (removal tracked in flightdeck). Proxies by service
   # name, so it survives the api's zero-downtime rescale. Not scaled → no port
   # clash with the api replicas.
   health-probe:
