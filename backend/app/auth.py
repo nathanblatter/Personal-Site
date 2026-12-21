@@ -1,3 +1,4 @@
+import hmac
 import logging
 import os
 import jwt
@@ -33,6 +34,22 @@ def assert_secure_secrets() -> None:
     if ENVIRONMENT == "production":
         raise RuntimeError(f"Refusing to start in production — {msg}. Set them in .env.prod.")
     log.warning("%s (allowed because ENVIRONMENT=%s)", msg, ENVIRONMENT)
+
+
+def api_key_matches(provided: str | None, env_name: str) -> bool:
+    """True only when `env_name` is set and `provided` equals it.
+
+    Fails closed: an unset or empty key rejects every request (a plain
+    `header != os.getenv(...)` lets a request with no header through whenever
+    the variable is missing, because None == None). Constant-time compare.
+    """
+    expected = os.getenv(env_name) or ""
+    if not expected:
+        log.error("%s is not set: rejecting the request", env_name)
+        return False
+    if not provided:
+        return False
+    return hmac.compare_digest(provided.encode(), expected.encode())
 
 
 def _session_claims(token: str | None) -> dict | None:

@@ -20,6 +20,7 @@ from fastapi import APIRouter, Depends, HTTPException, Header, Form, Request
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 
+from app.auth import api_key_matches
 from app import imessage_service
 
 log = logging.getLogger("kpi")
@@ -299,7 +300,7 @@ health_ingest_router = APIRouter(tags=["kpi"])
 
 
 def _verify_health_ingest_key(x_api_key: Optional[str] = Header(None)) -> None:
-    if x_api_key != os.getenv("HEALTH_INGEST_API_KEY"):
+    if not api_key_matches(x_api_key, "HEALTH_INGEST_API_KEY"):
         raise HTTPException(status_code=401, detail="Unauthorized")
 
 
@@ -1069,7 +1070,7 @@ async def scrape_github_kpi() -> dict[str, int]:
 
 
 def verify_kpi_key(x_kpi_api_key: Optional[str] = Header(None)):
-    if x_kpi_api_key != os.getenv("KPI_API_KEY"):
+    if not api_key_matches(x_kpi_api_key, "KPI_API_KEY"):
         raise HTTPException(status_code=401, detail="Unauthorized")
 
 

@@ -799,6 +799,13 @@ async def record_payment(invoice_id: str, payload: schemas.PaymentCreate, db: As
 @router.delete("/invoices/{invoice_id}", status_code=204)
 async def delete_invoice(invoice_id: str, db: AsyncSession = Depends(get_db), _: None = Depends(require_auth)):
     inv = await _load_invoice(db, invoice_id)
+    # Only a draft can be deleted. Once an invoice has gone to a client its
+    # number is part of the record (and may have payments against it): void it.
+    if inv.status != models.InvoiceStatus.draft:
+        raise HTTPException(
+            status_code=409,
+            detail="Only draft invoices can be deleted. Mark this one void instead.",
+        )
     # Release any time entries billed to this invoice.
     await db.execute(
         models.TimeEntry.__table__.update()

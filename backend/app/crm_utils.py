@@ -105,21 +105,31 @@ async def log_activity(
     return activity
 
 
+def invoice_number_after(existing: list[str], year: int) -> str:
+    """Next number for `year` given the numbers already issued: one past the
+    highest, never the count. Counting breaks as soon as any invoice but the
+    newest is deleted (the next number then collides with one that exists and
+    every create fails on the unique constraint)."""
+    prefix = f"INV-{year}-"
+    highest = 0
+    for number in existing:
+        suffix = number[len(prefix):] if number.startswith(prefix) else ""
+        if suffix.isdigit():
+            highest = max(highest, int(suffix))
+    return f"{prefix}{highest + 1:04d}"
+
+
 async def next_invoice_number(db: AsyncSession) -> str:
     """Sequential invoice number scoped to the current year: INV-2026-0007.
 
-    Computed from the count of existing invoices for the year. The `number`
-    column is unique-constrained as a safety net against races.
+    One past the highest number issued this year. The `number` column is
+    unique-constrained as a safety net against races.
     """
     year = date.today().year
-    prefix = f"INV-{year}-"
     result = await db.execute(
-        select(func.count())
-        .select_from(models.Invoice)
-        .where(models.Invoice.number.like(f"{prefix}%"))
+        select(models.Invoice.number).where(models.Invoice.number.like(f"INV-{year}-%"))
     )
-    count = result.scalar_one() or 0
-    return f"{prefix}{count + 1:04d}"
+    return invoice_number_after(list(result.scalars().all()), year)
 
 
 def _iso(dt: Optional[datetime]) -> Optional[str]:

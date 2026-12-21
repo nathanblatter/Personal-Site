@@ -113,3 +113,73 @@ def test_fingerprint_incorporates_contact():
     c = make_contract()
     contact = SimpleNamespace(company_name="Acme Co", name="Bob")
     assert crm_utils.contract_fingerprint(c, contact) != crm_utils.contract_fingerprint(c)
+
+
+# ── Invoice numbering + deletion ──────────────────────────────────────────────
+
+def test_invoice_number_is_one_past_the_highest_not_the_count():
+    # 0002 was deleted: counting (2 rows -> 0003) would collide with the 0003 that exists.
+    existing = ["INV-2026-0001", "INV-2026-0003"]
+    assert crm_utils.invoice_number_after(existing, 2026) == "INV-2026-0004"
+
+
+def test_invoice_number_starts_each_year_at_one():
+    assert crm_utils.invoice_number_after([], 2026) == "INV-2026-0001"
+    assert crm_utils.invoice_number_after(["INV-2025-0041"], 2026) == "INV-2026-0001"
+
+
+def test_invoice_number_ignores_malformed_and_grows_past_four_digits():
+    existing = ["INV-2026-0009", "INV-2026-draft", "INV-2026-", "INV-2026-9999"]
+    assert crm_utils.invoice_number_after(existing, 2026) == "INV-2026-10000"
+
+
+class _FakeDb:
+    def __init__(self):
+        self.deleted, self.committed = [], False
+
+    async def execute(self, *_a, **_k):
+        return None
+
+    async def delete(self, obj):
+        self.deleted.append(obj)
+
+    async def commit(self):
+        self.committed = True
+
+
+def _run(coro):
+    import asyncio
+    return asyncio.run(coro)
+
+
+def test_only_a_draft_invoice_can_be_deleted(monkeypatch):
+    import pytest
+    from fastapi import HTTPException
+    from app.routers import crm
+
+    for status in (s for s in models.InvoiceStatus if s != models.InvoiceStatus.draft):
+        inv = SimpleNamespace(id="inv-1", status=status)
+
+        async def load(_db, _id, inv=inv):
+            return inv
+
+        monkeypatch.setattr(crm, "_load_invoice", load)
+        db = _FakeDb()
+        with pytest.raises(HTTPException) as exc:
+            _run(crm.delete_invoice("inv-1", db=db, _=None))
+        assert exc.value.status_code == 409, status
+        assert db.deleted == [] and not db.committed
+
+
+def test_a_draft_invoice_is_deleted(monkeypatch):
+    from app.routers import crm
+
+    inv = SimpleNamespace(id="inv-1", status=models.InvoiceStatus.draft)
+
+    async def load(_db, _id):
+        return inv
+
+    monkeypatch.setattr(crm, "_load_invoice", load)
+    db = _FakeDb()
+    _run(crm.delete_invoice("inv-1", db=db, _=None))
+    assert db.deleted == [inv] and db.committed

@@ -1,11 +1,11 @@
 import logging
-import os
 import time
 from typing import Optional
 from fastapi import APIRouter, Header, HTTPException, Response
 from pydantic import BaseModel
 from sqlalchemy import text
 
+from app.auth import api_key_matches
 from app.database import AsyncSessionLocal
 from app.cache import cache
 
@@ -21,7 +21,7 @@ _TYPE_PRIORITY = {"both": 0, "ssh": 1, "vnc": 2, "laptop": 3, "none": 4}
 
 
 def _verify_dev_status_key(x_api_key: Optional[str] = Header(None)) -> None:
-    if x_api_key != os.getenv("DEV_STATUS_API_KEY"):
+    if not api_key_matches(x_api_key, "DEV_STATUS_API_KEY"):
         raise HTTPException(status_code=401, detail="Unauthorized")
 
 
