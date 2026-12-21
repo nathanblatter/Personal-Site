@@ -35,16 +35,30 @@ def assert_secure_secrets() -> None:
     log.warning("%s (allowed because ENVIRONMENT=%s)", msg, ENVIRONMENT)
 
 
+def _session_claims(token: str | None) -> dict | None:
+    """Payload of a valid admin *session* JWT, else None.
+
+    Booking action links (`create_action_token`) are signed with the same key
+    and emailed to visitors, so a good signature alone must never count as a
+    login: a session token carries `sub` and no `action`; an action token is
+    the reverse.
+    """
+    if not token:
+        return None
+    try:
+        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
+    except jwt.PyJWTError:
+        return None
+    sub = payload.get("sub")
+    if not isinstance(sub, str) or not sub or "action" in payload:
+        return None
+    return payload
+
+
 def is_admin_token(token: str | None) -> bool:
     """True when `token` is a valid admin session JWT. For endpoints that stay
     public but unlock extra behaviour for the signed-in admin."""
-    if not token:
-        return False
-    try:
-        jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
-    except jwt.PyJWTError:
-        return False
-    return True
+    return _session_claims(token) is not None
 
 
 def create_token(sub: str) -> str:
@@ -57,9 +71,7 @@ def create_token(sub: str) -> str:
 def require_auth(auth_token: str | None = Cookie(default=None)):
     if auth_token is None:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Not authenticated")
-    try:
-        jwt.decode(auth_token, SECRET_KEY, algorithms=[ALGORITHM])
-    except jwt.PyJWTError:
+    if _session_claims(auth_token) is None:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token")
 
 
@@ -75,6 +87,10 @@ def create_action_token(action: str, booking_id: int, hours: int = 72) -> str:
 def verify_action_token(token: str) -> dict:
     """Verify and return payload from an action token. Raises on invalid/expired."""
     try:
-        return jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
+        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
     except jwt.PyJWTError:
         raise HTTPException(status_code=400, detail="Invalid or expired link")
+    # A session cookie is not a booking link (see _session_claims).
+    if "action" not in payload or "booking_id" not in payload or "sub" in payload:
+        raise HTTPException(status_code=400, detail="Invalid or expired link")
+    return payload
