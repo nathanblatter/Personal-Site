@@ -166,7 +166,7 @@ EXPERIENCE = [
         "subtitle": "Brigham Young University \u2014 Marriott School of Business",
         "description": (
             "Full-Stack Software Engineering emphasis. Data Analytics Focus, STEM-Designated "
-            "Program. GPA: 3.64. Member of the Association for Information Systems."
+            "Program. GPA: 3.72. Member of the Association for Information Systems."
         ),
         "active": True,
         "sort_order": 3,
@@ -229,7 +229,7 @@ ABOUT = {
         {"label": "Focus", "value": "Information Systems"},
         {"label": "Emphasis", "value": "Full-Stack Software Engineering"},
         {"label": "Year", "value": "Junior \u2014 Graduating Apr 2027"},
-        {"label": "GPA", "value": "3.64"},
+        {"label": "GPA", "value": "3.72"},
         {"label": "Interests", "value": "AI, Analytics, Enterprise Systems"},
     ],
 }

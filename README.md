@@ -264,7 +264,7 @@ PUT requests are **partial** — only the fields you send are changed.
   "facts": [{ "icon": "BookOpen", "text": "IS Major — BYU" }],
   "headshot_url": "/headshot.jpg",
   "status_text": "Open to opportunities",
-  "info_fields": [{ "label": "GPA", "value": "3.64" }]
+  "info_fields": [{ "label": "GPA", "value": "3.72" }]
 }
 ```
 
