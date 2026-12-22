@@ -2,8 +2,8 @@ import { useState, useEffect, useRef } from 'react'
 import { Link } from 'react-router-dom'
 import { motion } from 'motion/react'
 import { Calendar, Clock, Eye, ArrowRight, Search, X } from 'lucide-react'
-import { api, type BlogPostResponse } from '../lib/api'
-import { readTime, formatDate } from '../lib/blogUtils'
+import { api, type BlogPostListItem } from '../lib/api'
+import { formatDate } from '../lib/blogUtils'
 import NewsletterSignup from '../components/NewsletterSignup'
 import { useDocumentMeta } from '../lib/useDocumentMeta'
 
@@ -13,7 +13,7 @@ export default function Blog() {
     description: "Thoughts on software, technology, and things I'm learning.",
     canonical: '/blog',
   })
-  const [posts, setPosts] = useState<BlogPostResponse[]>([])
+  const [posts, setPosts] = useState<BlogPostListItem[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(false)
   const [query, setQuery] = useState('')
@@ -223,7 +223,7 @@ export default function Blog() {
                       )}
                       <span className="flex items-center gap-1.5">
                         <Clock size={11} />
-                        {readTime(post.content)} min read
+                        {post.read_minutes} min read
                       </span>
                       {(post.view_count ?? 0) > 0 && (
                         <span className="flex items-center gap-1.5">

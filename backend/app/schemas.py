@@ -669,6 +669,32 @@ class BlogPostResponse(BlogPostBase):
     model_config = {"from_attributes": True}
 
 
+class BlogPostListItem(BaseModel):
+    """One row of the public blog list: what the list page renders, no body.
+
+    ``read_minutes`` is computed on the server because the client no longer has
+    the body to count words in.
+    """
+    id: int
+    slug: str
+    title: str
+    subtitle: Optional[str] = None
+    excerpt: Optional[str] = None
+    cover_image_url: Optional[str] = None
+    tags: List[str] = []
+    published: bool = False
+    published_at: Optional[str] = None
+    created_at: str
+    updated_at: str
+    view_count: int = 0
+    read_minutes: int = 1
+
+
+class BlogPostListItemWithContent(BlogPostListItem):
+    """A list row for callers that asked for bodies with ``?include=content``."""
+    content: str
+
+
 # ── Site Content (editable JSON blocks) ──────────────────────────────────────
 
 class SiteContentResponse(BaseModel):
