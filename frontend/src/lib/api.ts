@@ -75,7 +75,7 @@ async function authRequest<T>(path: string, body: unknown): Promise<T> {
 
 // ── Types ──────────────────────────────────────────────────────────────────
 
-export interface ProjectMetric {
+interface ProjectMetric {
   label: string
   value: string
 }
@@ -107,7 +107,7 @@ export interface SkillResponse {
   sort_order: number
 }
 
-export type ExperienceKind = 'work' | 'education'
+type ExperienceKind = 'work' | 'education'
 
 export interface ExperienceResponse {
   id: number
@@ -122,7 +122,7 @@ export interface ExperienceResponse {
   sort_order: number
 }
 
-export interface LookingForItem {
+interface LookingForItem {
   role: string
   location: string
   timeline: string
@@ -234,11 +234,11 @@ export interface ContactSubmitRequest {
 
 // ── Editable Site Content (/now, /uses) ──────────────────────────────────────
 
-export interface NowSection { icon: string; title: string; items: string[] }
+interface NowSection { icon: string; title: string; items: string[] }
 export interface NowContent { last_updated: string; sections: NowSection[] }
 
-export interface UsesItem { name: string; note: string }
-export interface UsesCategory { icon: string; title: string; items: UsesItem[] }
+interface UsesItem { name: string; note: string }
+interface UsesCategory { icon: string; title: string; items: UsesItem[] }
 export interface UsesContent { categories: UsesCategory[] }
 
 // ── Quick-update magic-link forms (/now + /uses, booking availability) ───────
@@ -262,7 +262,7 @@ export interface QuickUpdateContext {
   week_overrides?: QuickUpdateWeekOverride[]
 }
 
-export interface QuickUpdateWeekOverride {
+interface QuickUpdateWeekOverride {
   date: string
   start_time: string
   end_time: string
@@ -304,7 +304,7 @@ export interface PrivacyResponse {
 }
 
 export type ServiceStatus = 'operational' | 'degraded' | 'down'
-export interface ServiceHealth {
+interface ServiceHealth {
   name: string
   status: ServiceStatus
   latency_ms: number
@@ -417,9 +417,9 @@ export interface UploadResponse {
 
 // ── Tracked Links Types ───────────────────────────────────────────────────
 
-export type CtxVisibility = 'show' | 'highlight' | 'hide'
+type CtxVisibility = 'show' | 'highlight' | 'hide'
 
-export interface AboutCtx {
+interface AboutCtx {
   bio_paragraphs?: string[]
   status_text?: string
   gpa?: string
@@ -472,8 +472,8 @@ export interface TestimonialRequestResponse {
 // ── Claude Usage Types ────────────────────────────────────────────────────
 
 export interface ClaudeDay { date: string; tokens: number; cost_cents: number; sessions: number }
-export interface ClaudeModel { name: string; tokens: number; cost_cents: number; sessions?: number; last_active?: string | null }
-export interface ClaudeProjectWeek { week: string; tokens: number; cost_cents: number }
+interface ClaudeModel { name: string; tokens: number; cost_cents: number; sessions?: number; last_active?: string | null }
+interface ClaudeProjectWeek { week: string; tokens: number; cost_cents: number }
 export interface ClaudeProject {
   name: string
   tokens: number
@@ -746,11 +746,11 @@ export interface BioPagePublicResponse {
 
 // ── CRM ──────────────────────────────────────────────────────────────────────
 
-export type ContactSource = 'contact_form' | 'booking' | 'testimonial' | 'manual' | 'referral' | 'other'
+type ContactSource = 'contact_form' | 'booking' | 'testimonial' | 'manual' | 'referral' | 'other'
 export type DealStage = 'lead' | 'qualified' | 'proposal' | 'negotiation' | 'won' | 'lost'
-export type EngagementStatus = 'active' | 'paused' | 'completed' | 'cancelled'
+type EngagementStatus = 'active' | 'paused' | 'completed' | 'cancelled'
 export type BillingType = 'hourly' | 'fixed' | 'retainer'
-export type ContractStatus = 'draft' | 'sent' | 'accepted' | 'declined' | 'void'
+type ContractStatus = 'draft' | 'sent' | 'accepted' | 'declined' | 'void'
 export type InvoiceStatus = 'draft' | 'sent' | 'paid' | 'partial' | 'overdue' | 'void'
 export type PaymentMethod = 'venmo' | 'zelle' | 'cash' | 'check' | 'stripe' | 'other'
 export type ActivityType = 'note' | 'email' | 'call' | 'meeting' | 'contact_form' | 'booking' | 'status_change'
@@ -793,7 +793,7 @@ export interface ActivityResponse {
   created_at: string
 }
 
-export interface ContactBookingRef {
+interface ContactBookingRef {
   id: number
   topic: string
   start_at: string
@@ -896,7 +896,7 @@ export interface ContractPublic {
   declined_reason?: string | null
 }
 
-export interface ContractEventPublic {
+interface ContractEventPublic {
   type: string
   actor_name?: string | null
   actor_email?: string | null
@@ -937,7 +937,7 @@ export interface InvoiceLineItem {
   sort_order?: number
 }
 
-export interface PaymentResponse {
+interface PaymentResponse {
   id: string
   amount_cents: number
   method?: PaymentMethod | null

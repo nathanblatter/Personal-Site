@@ -55,11 +55,12 @@ only accounts that exist are the ones Nathan provisions — "any verified user" 
 - **Env:** `SQUAWK_ISSUER`, `SQUAWK_SERVICE_ID`, `SQUAWK_CREDENTIAL`, `SQUAWK_CLIENT_ID`
   (public PKCE client, redirect_uri `https://nathanblatter.com/api/v1/auth/callback`),
   `SQUAWK_RESOURCE`, optional `SITE_URL`. All documented in `backend/.env.example`.
-  **`SQUAWK_ISSUER` unset = local dev**: everything degrades to the old username/password login.
-- **Break-glass:** `ADMIN_PASSWORD_LOGIN=true` keeps `POST /auth/login` (username/password) reachable
-  while Squawk is configured; otherwise it answers 404. `GET /auth/config` tells the page which
-  mode is on. The per-IP throttle (`LOGIN_MAX_ATTEMPTS`/`LOGIN_WINDOW_SECONDS`) applies to the
-  Squawk proxy endpoints too; Squawk has its own limits on top.
+  **`SQUAWK_ISSUER` unset = no admin sign-in**: the Squawk endpoints answer 404 and the public
+  site still works. There is no username/password login and no admin user in the env (removed
+  2026-10-16: apps keep no identities of their own); Squawk's recovery codes are the break-glass.
+- `GET /auth/config` tells the page whether Squawk is configured. The per-IP throttle
+  (`LOGIN_MAX_ATTEMPTS`/`LOGIN_WINDOW_SECONDS`) applies to the Squawk proxy endpoints; Squawk has
+  its own limits on top.
 - **Provisioning an account** happens in the **Squawk console**, not on this site: owner →
   service `personal-site` → users → create (method passkey or email; the user then registers a
   passkey through Squawk). `~/dev/auth-service/docs/API.md` "End users" has the details.
@@ -137,4 +138,5 @@ API version pinned to `2026-11-18.endive`, no SDK) + two routes in `routers/crm.
 - **Deploy workflow:** `.github/workflows/deploy.yml` — checks out the pushed SHA into the runner workspace, runs the gates (eslint, tsc + vite build, image import smoke-checks, pytest inside the built api image), then zero-downtime compose rollout + seed. `--project-directory` points at `~/deploy/Personal-Site/backend` only to resolve `.env.prod` — that copy lives **outside iCloud** on purpose (the runner is launchd-spawned and iCloud blocks its file opens: Aug 29 EDEADLK failure, Sep 19 six-hour hang). If you rotate a secret, update `~/deploy/Personal-Site/backend/.env.prod`; the `backend/.env.prod` in this checkout is for local use.
 - **Commit completeness matters:** the 2026-08-01 failed deploy was a partial commit (main.py imported `routers/privacy.py` which was never `git add`ed). The import smoke-check in deploy.yml now catches this before rollout — but always `git status` before pushing.
 - **Secrets:** `~/deploy/Personal-Site/backend/.env.prod` on the Mac mini (prod, non-iCloud); `backend/.env.prod` here is a gitignored local copy
-- **Infrastructure:** Docker Compose (FastAPI backend), shared Postgres from docker-services, frontend served separately
+- **Infrastructure:** Docker Compose (`backend/docker-compose.prod.yml`). The api image serves the API and the built frontend (`frontend/dist` is copied into the image, so the Docker build context is the repo root). The site database (`DATABASE_URL`, from `.env.prod`) is Cloud SQL through the `cloudsql-proxy` service; the KPI and journal databases are on the mini's shared Postgres.
+- **No hand deploys:** there is no deploy script. Production changes only by pushing to `main`; `backend/docker-compose.yml` is for local development only.

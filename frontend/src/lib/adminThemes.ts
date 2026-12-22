@@ -78,7 +78,7 @@ export const ADMIN_THEMES: AdminTheme[] = [
   },
 ]
 
-export const DEFAULT_ADMIN_THEME = 'light'
+const DEFAULT_ADMIN_THEME = 'light'
 const STORAGE_KEY = 'admin-theme'
 
 export function useAdminTheme() {

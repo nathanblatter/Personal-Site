@@ -23,7 +23,6 @@ export default defineConfig({
           // katex / rehype-katex / remark-math / mermaid are NOT listed here on purpose:
           // BlogPost and Mermaid pull them in with dynamic import(), so Rollup emits
           // them as their own lazy chunks that only load for posts that need them.
-          'vendor-recharts': ['recharts'],
         },
       },
     },
