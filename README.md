@@ -81,8 +81,13 @@ The fastest workflow. Backend runs in Docker; frontend has hot reload via the Vi
 
 **1. Start the backend**
 
+The API image copies `frontend/dist` into itself, so build the frontend once before the first image build (the Docker build context is the repo root):
+
 ```bash
-cd backend
+cd frontend
+npm ci && npm run build     # outputs to frontend/dist/
+
+cd ../backend
 docker compose up --build -d
 ```
 
@@ -371,42 +376,42 @@ docker compose exec api bash
 
 ---
 
-## Production deployment (Mac Mini)
+## Production deployment
 
-Production uses `docker-compose.prod.yml`, which skips the `db` container and points directly at the PostgreSQL instance running on the Mac Mini host.
+Production is deployed only by pushing to `main`. There is no deploy script and nothing is built or restarted by hand.
 
 ```bash
-# 1. Pull latest code
-git pull
-
-# 2. Build the frontend
-cd frontend
-npm run build               # outputs to frontend/dist/
-
-# 3. Rebuild and restart using the prod compose file
-cd ../backend
-docker compose -f docker-compose.prod.yml up --build -d
+git push origin main
 ```
 
-On first deploy, run migrations and seed:
-```bash
-docker compose -f docker-compose.prod.yml exec api alembic upgrade head
-docker compose -f docker-compose.prod.yml exec api python seed.py
-```
+`.github/workflows/deploy.yml` then runs on the self-hosted runner on the Mac mini:
 
-Cloudflare Tunnel forwards `nathanblatter.com` traffic to `localhost:8000`. FastAPI handles:
+1. **Frontend gates:** `npm ci`, `npm run lint`, `npm run build` (`tsc -b && vite build`).
+2. **Images:** builds the API image (`backend/Dockerfile`, with `frontend/dist` copied in) and the journal worker image (`backend/Dockerfile.worker`), both with the repo root as build context.
+3. **Backend gates:** imports `app.main` and `app.journal_worker` inside the new images, then runs `pytest` inside the API image.
+4. **Rollout:** starts a second API container next to the running one, waits for its health check, removes the old one, runs `seed.py`, then refreshes the edge proxy and the tunnel if they changed. A failed health check removes the new container and leaves the old one serving.
+5. **Other site servers:** rolls the same build to the servers listed in `backend/deploy/site-node/nodes`, one at a time, each gated on its own health check.
+
+A failed gate stops the run before production is touched. To roll back, revert the commit and push.
+
+Migrations run on container start (`startup.sh` runs `alembic upgrade head`) and the deploy runs `seed.py`; neither is run by hand.
+
+Production secrets live in an `.env.prod` on the Mac mini, outside the repo (see `backend/.env.example` for the variable names).
+
+Cloudflare Tunnel forwards `nathanblatter.com` to the edge proxy, which forwards to the API containers. FastAPI handles:
 - `/api/v1/*` → API endpoints
-- `/*` → React SPA (serves `frontend/dist/index.html` for any unmatched path)
-
-> `frontend/dist/` is bind-mounted into the container read-only. Frontend-only changes only require `npm run build` — no Docker rebuild needed.
+- `/*` → React SPA (serves the built `index.html` for known client routes)
 
 ### Dev vs prod at a glance
 
 | | Dev (`docker-compose.yml`) | Prod (`docker-compose.prod.yml`) |
 |---|---|---|
-| Database | Postgres container (`db`) | Host Postgres via `host.docker.internal:5432` |
-| DB credentials | `portfolio / portfolio` | `postgres / postgres` |
-| DB name | `portfolio` | `portfolio` |
+| How it starts | `docker compose up --build -d` in `backend/` | Push to `main` (GitHub Actions) |
+| API image | Built locally as `portfolio-api-dev` | Built by the workflow as `backend-api` |
+| Frontend | `frontend/dist` bind-mounted over the copy in the image, so `npm run build` is enough for frontend-only changes | `frontend/dist` baked into the image |
+| Site database | Postgres container (`db`), `portfolio / portfolio` | `DATABASE_URL` from `.env.prod`: Cloud SQL, reached through the `cloudsql-proxy` service |
+| KPI and journal databases | Not set (KPI) / the `db` container (journal) | Postgres on the Mac mini |
+| Admin sign-in | None unless the `SQUAWK_*` variables are set (there is no password login) | Squawk (passkey or emailed code) |
 
 ---
 

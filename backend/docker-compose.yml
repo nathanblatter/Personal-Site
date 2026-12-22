@@ -16,7 +16,13 @@ services:
       retries: 5
 
   api:
-    build: .
+    # Build context is the repo root: the Dockerfile copies backend/ and frontend/dist
+    # (run `npm run build` in frontend/ first). The image name is set so a local build
+    # never reuses the tag the production compose file runs (backend-api:latest).
+    build:
+      context: ..
+      dockerfile: backend/Dockerfile
+    image: portfolio-api-dev:latest
     ports:
       - "8000:8000"
     environment:
@@ -25,8 +31,6 @@ services:
       JOURNAL_LINK_SECRET: change-me-dev-journal
       STATIC_DIR: /dist
       JWT_SECRET: change-me-dev
-      ADMIN_USERNAME: admin
-      ADMIN_PASSWORD: admin
       SMTP_HOST: host.docker.internal
       SMTP_PORT: 25
       CONTACT_TO_EMAIL: nzb22@byu.edu
