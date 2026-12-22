@@ -3,14 +3,14 @@ import logging
 import re
 import textwrap
 from datetime import datetime, timezone
-from fastapi import APIRouter, Cookie, Depends, HTTPException, Query
+from fastapi import APIRouter, Cookie, Depends, Header, HTTPException, Query
 from fastapi.responses import Response
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from PIL import Image, ImageDraw, ImageFont
 
 from app.database import get_db
-from app import models
+from app import models, resume_cache
 from app.auth import is_admin_token
 from app.utils import sort_experience
 
@@ -253,17 +253,27 @@ def pdf_variant_key(requested: str, is_admin: bool) -> str:
     return requested if is_admin else ""
 
 
-@router.get("/resume.pdf", include_in_schema=False)
-async def resume_pdf(variant: str = Query(""), auth_token: str | None = Cookie(default=None), db: AsyncSession = Depends(get_db)):
-    from app.resume_pdf import generate_resume_pdf
+def _etag_matches(if_none_match: str | None, etag: str) -> bool:
+    """Weak comparison (RFC 9110 §13.1.2): a proxy that recompresses may add W/."""
+    if not if_none_match:
+        return False
+    wanted = etag.removeprefix("W/")
+    for candidate in if_none_match.split(","):
+        candidate = candidate.strip()
+        if candidate == "*" or candidate.removeprefix("W/") == wanted:
+            return True
+    return False
 
-    # Tailored flavors are admin-only; the public always gets the default résumé.
-    variant = pdf_variant_key(variant, is_admin_token(auth_token))
 
-    # Fetch all data
+async def resume_pdf_inputs(db: AsyncSession, variant: str) -> dict | None:
+    """Everything the PDF renderers are given, as plain data. None = no About row.
+
+    This dict is both the renderer's arguments and the cache key's input, so the
+    two cannot drift: anything that can change the PDF changes the key.
+    """
     about_row = (await db.execute(select(models.About).where(models.About.id == 1))).scalar_one_or_none()
     if not about_row:
-        raise HTTPException(status_code=404, detail="About not found")
+        return None
 
     exp_rows = (await db.execute(select(models.Experience).order_by(models.Experience.sort_order))).scalars().all()
     skill_rows = (await db.execute(select(models.Skill).order_by(models.Skill.sort_order))).scalars().all()
@@ -305,19 +315,65 @@ async def resume_pdf(variant: str = Query(""), auth_token: str | None = Cookie(d
         emphasis = {t.lower() for t in variant_dict["emphasis_tags"]}
         projects.sort(key=lambda p: 0 if {t.lower() for t in p["tags"]} & emphasis else 1)
 
+    return {
+        "about": about, "experience": experience, "skills": skills,
+        "projects": projects[:4], "coursework": coursework, "variant": variant_dict,
+    }
+
+
+def render_resume_pdf(inputs: dict) -> tuple[bytes, bool]:
+    """Blocking: ``(pdf, cacheable)``. Only the LaTeX result may be cached.
+
+    If tectonic fails, the visitor still gets the ReportLab PDF, but storing it
+    would pin the fallback layout until the content next changed; leaving it out
+    means the next request tries LaTeX again.
+    """
+    args = (inputs["about"], inputs["experience"], inputs["skills"], inputs["projects"], inputs["coursework"])
     try:
         from app.resume_tex import generate_resume_pdf_latex
-        pdf_bytes = generate_resume_pdf_latex(about, experience, skills, projects[:4], coursework, variant=variant_dict)
+        return generate_resume_pdf_latex(*args, variant=inputs["variant"]), True
     except Exception:
         logger.exception("LaTeX resume generation failed; falling back to ReportLab")
-        pdf_bytes = generate_resume_pdf(about, experience, skills, projects[:4], coursework, variant=variant_dict)
+    from app.resume_pdf import generate_resume_pdf
+    return generate_resume_pdf(*args, variant=inputs["variant"]), False
 
-    suffix = f"_{variant}" if variant and variant_dict else ""
-    return Response(
-        content=pdf_bytes,
-        media_type="application/pdf",
-        headers={
-            "Content-Disposition": f'inline; filename="NathanBlatter_Resume{suffix}.pdf"',
-            "Cache-Control": "no-cache, no-store, must-revalidate",
-        },
-    )
+
+@router.get("/resume.pdf", include_in_schema=False)
+async def resume_pdf(
+    variant: str = Query(""),
+    auth_token: str | None = Cookie(default=None),
+    if_none_match: str | None = Header(default=None),
+    db: AsyncSession = Depends(get_db),
+):
+    # Tailored flavors are admin-only; the public always gets the default résumé.
+    variant = pdf_variant_key(variant, is_admin_token(auth_token))
+
+    # The rows are read on every request and hashed; only the compile is skipped.
+    inputs = await resume_pdf_inputs(db, variant)
+    if inputs is None:
+        raise HTTPException(status_code=404, detail="About not found")
+
+    key = await resume_cache.pdf_cache_key_async(inputs)
+    pdf_bytes, cached = await resume_cache.get_or_build(key, lambda: render_resume_pdf(inputs))
+
+    suffix = f"_{variant}" if variant and inputs["variant"] else ""
+    headers = {
+        "Content-Disposition": f'inline; filename="NathanBlatter_Resume{suffix}.pdf"',
+        # Cloudflare caches .pdf by extension unless told otherwise. Neither it nor
+        # any other shared cache may keep this: the URL answers differently for the
+        # signed-in admin, and an edit has to show on the very next request.
+        "CDN-Cache-Control": "no-store",
+    }
+    if not cached:
+        # ReportLab fallback: a one-off, so nothing may store or revalidate it.
+        headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
+        return Response(content=pdf_bytes, media_type="application/pdf", headers=headers)
+
+    # The browser may keep its copy but must ask every time; the ETag is the
+    # content hash, so an unchanged résumé answers 304 and an edited one 200.
+    etag = f'"{key[:32]}"'
+    headers["Cache-Control"] = "private, no-cache"
+    headers["ETag"] = etag
+    if _etag_matches(if_none_match, etag):
+        return Response(status_code=304, headers=headers)
+    return Response(content=pdf_bytes, media_type="application/pdf", headers=headers)

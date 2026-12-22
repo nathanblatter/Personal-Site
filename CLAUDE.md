@@ -18,6 +18,8 @@ These are the conventions already established across the site. New features shou
 - Aggregate read endpoints (e.g. `/about-page`, `/home`) cache the assembled payload in Redis via `app.cache` with a TTL (~300s). The frontend makes **one** call per page, not N.
 - **Bust the cache on every write.** Admin POST/PUT/DELETE must `await cache.delete("page:about")` (or the relevant key) so edits show immediately.
 - Endpoints that must never be cached at the HTTP layer go in `_SKIP_CACHE` in `main.py`.
+- **`/resume.pdf` is cached by content, not by busting** (`app/resume_cache.py`). The key is a hash of the renderer's arguments, the renderer source and the tectonic version, so an admin edit is a miss on the next request and no write route has to delete anything. Anything new that feeds the PDF must go through `resume_pdf_inputs()` in `routers/seo.py`, or it will not change the key. Only LaTeX output is stored; the ReportLab fallback never is. The response is `private, no-cache` with an ETag and `CDN-Cache-Control: no-store`: browsers revalidate every time, Cloudflare never keeps it.
+- **The public blog list has no post bodies.** `GET /blog` returns `BlogPostListItem` rows (with a server-computed `read_minutes`) and caches them under `page:blog:list`; `?include=content` adds the bodies for a caller that needs them, and `GET /blog/{slug}` / `GET /blog/admin` are unchanged. A field the list page needs is added to `_LIST_FIELDS` in `routers/blog.py`.
 
 ## Frontend loading & perf
 - **Skeletons, not spinners.** Every async section renders a content-shaped skeleton (`Skeleton` component or `animate-pulse` blocks) matching the real layout's dimensions while `loading`. No layout shift.

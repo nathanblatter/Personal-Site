@@ -1,5 +1,5 @@
 from datetime import datetime, timezone
-from typing import List
+from typing import List, Union
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import func, select
@@ -24,16 +24,64 @@ def _substring_search(base, q: str):
     ).order_by(models.BlogPost.published_at.desc())
 
 
-@router.get("", response_model=List[schemas.BlogPostResponse])
+LIST_CACHE_KEY = "page:blog:list"  # dropped by the delete_prefix("page:blog") on every write
+LIST_CACHE_TTL = 300
+
+_LIST_FIELDS = (
+    "id", "slug", "title", "subtitle", "excerpt", "cover_image_url", "tags",
+    "published", "published_at", "created_at", "updated_at", "view_count",
+)
+
+
+def read_minutes(content: str | None) -> int:
+    """Minutes at 200 words a minute, at least 1.
+
+    Must give the same number as ``readTime`` in frontend/src/lib/blogUtils.ts,
+    which the post page still uses, so a card and its post never disagree. JS
+    ``Math.round`` rounds halves up; Python's ``round`` does not.
+    """
+    text = (content or "").strip()
+    words = len(text.split()) if text else 1  # JS: "".split(/\s+/) is [""]
+    return max(1, (words + 100) // 200)
+
+
+def list_item(post, with_content: bool = False) -> dict:
+    """A blog row as the list returns it: no body unless it was asked for."""
+    item = {field: getattr(post, field) for field in _LIST_FIELDS}
+    item["tags"] = item["tags"] or []
+    item["view_count"] = item["view_count"] or 0
+    item["read_minutes"] = read_minutes(post.content)
+    if with_content:
+        item["content"] = post.content
+    return item
+
+
+@router.get("", response_model=List[Union[schemas.BlogPostListItemWithContent, schemas.BlogPostListItem]])
 async def list_published_posts(
     q: str = Query(None, min_length=1, max_length=200),
+    include: str = Query(None, pattern="^content$", description="`content` adds each post's full body"),
     db: AsyncSession = Depends(get_db),
 ):
+    """Published posts, newest first (or by relevance with ``q``).
+
+    Rows carry no body: the list page shows a title, an excerpt and a read time,
+    and the bodies were 90% of the response. A caller that needs them asks with
+    ``?include=content``; one post's body is at ``GET /blog/{slug}``. Search
+    still matches against the full body either way.
+    """
+    with_content = include == "content"
     base = select(models.BlogPost).where(models.BlogPost.published == True)  # noqa: E712
 
     if not q:
+        if not with_content:
+            cached = await cache.get(LIST_CACHE_KEY)
+            if cached is not None:
+                return cached
         result = await db.execute(base.order_by(models.BlogPost.published_at.desc()))
-        return result.scalars().all()
+        items = [list_item(p, with_content) for p in result.scalars().all()]
+        if not with_content:
+            await cache.set(LIST_CACHE_KEY, items, ttl=LIST_CACHE_TTL)
+        return items
 
     # Full-text search with relevance ranking (Postgres). Falls back to a
     # substring match if FTS finds nothing (e.g. partial/prefix terms) or errors.
@@ -56,12 +104,12 @@ async def list_published_posts(
         result = await db.execute(ranked)
         rows = result.scalars().all()
         if rows:
-            return rows
+            return [list_item(p, with_content) for p in rows]
     except Exception:
         pass
 
     result = await db.execute(_substring_search(base, q))
-    return result.scalars().all()
+    return [list_item(p, with_content) for p in result.scalars().all()]
 
 
 @router.get("/admin", response_model=List[schemas.BlogPostResponse])

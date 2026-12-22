@@ -680,7 +680,8 @@ async def _preload_payload(route: str) -> dict | None:
         if route == "projects" or route.startswith("projects/"):
             return {"/projects": _dump(schemas.ProjectResponse, await r_projects.list_projects(db))}
         if route == "blog":
-            return {"/blog": _dump(schemas.BlogPostResponse, await r_blog.list_published_posts(None, db))}
+            # Already the lean list rows (plain dicts, no post bodies).
+            return {"/blog": await r_blog.list_published_posts(q=None, include=None, db=db)}
         if route.startswith("blog/"):
             slug = route.removeprefix("blog/")
             if not slug or "/" in slug:

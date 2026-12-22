@@ -225,6 +225,9 @@ export interface BlogPostResponse {
   view_count?: number
 }
 
+/** A row of the public blog list: no body, read time computed by the server. */
+export type BlogPostListItem = Omit<BlogPostResponse, 'content'> & { read_minutes: number }
+
 export interface ContactSubmitRequest {
   name: string
   email: string
@@ -1128,7 +1131,7 @@ export const api = {
   },
 
   blog: {
-    list: (q?: string) => request<BlogPostResponse[]>('GET', q ? `/blog?q=${encodeURIComponent(q)}` : '/blog'),
+    list: (q?: string) => request<BlogPostListItem[]>('GET', q ? `/blog?q=${encodeURIComponent(q)}` : '/blog'),
     listAll: () => request<BlogPostResponse[]>('GET', '/blog/admin'),
     get: (slug: string) => request<BlogPostResponse>('GET', `/blog/${slug}`),
     view: (slug: string) => request<void>('POST', `/blog/${slug}/view`),
