@@ -12,7 +12,7 @@ from functools import partial
 from reportlab.lib.pagesizes import letter
 from reportlab.lib.units import inch
 from reportlab.lib.styles import ParagraphStyle
-from reportlab.lib.enums import TA_RIGHT, TA_LEFT, TA_CENTER
+from reportlab.lib.enums import TA_RIGHT, TA_CENTER
 from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, HRFlowable, PageBreak
 from reportlab.lib.colors import HexColor
 
@@ -62,16 +62,6 @@ s_pay_label = ParagraphStyle("paylabel", fontName=SANS_B, fontSize=7, textColor=
 def _money(cents, currency="USD"):
     sym = "$" if currency == "USD" else f"{currency} "
     return f"{sym}{(cents or 0) / 100:,.2f}"
-
-
-def _kv(label, value_para):
-    """A small stacked label/value cell."""
-    return Table(
-        [[Paragraph(label.upper(), s_label)], [value_para]],
-        colWidths=[1.7 * inch],
-        style=TableStyle([("TOPPADDING", (0, 0), (-1, -1), 0), ("BOTTOMPADDING", (0, 0), (0, 0), 3),
-                          ("BOTTOMPADDING", (0, 1), (0, 1), 0), ("LEFTPADDING", (0, 0), (-1, -1), 0)]),
-    )
 
 
 def _decorate(canvas, doc, status):

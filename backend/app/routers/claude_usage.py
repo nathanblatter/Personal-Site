@@ -1,6 +1,7 @@
 import asyncio
 import json
 import os
+import re
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 from pathlib import Path
@@ -37,14 +38,98 @@ def _get_pricing(model: str) -> dict | None:
     return None
 
 
-def _project_name(jsonl_path: Path) -> str:
-    dir_name = jsonl_path.parent.name
-    parts = dir_name.split("-")
-    skip = {"", "Users", "home", "Desktop", "Documents", "Projects", "code", "dev", "workspace"}
-    meaningful = [p for p in parts if p and p not in skip]
+# The one place to rename or hide a project in the public usage section on
+# /about. Keys are the labels `_project_key` derives from a transcript
+# directory (what an unlisted project shows as); the value is the name to
+# show, or None to leave the project out of the list. Two keys given the same
+# name are added together. A hidden project still counts in the totals, the
+# heatmap and the per-model numbers: only its row in the project list goes.
+PROJECT_LABELS: dict[str, str | None] = {
+    "services-flightdeck": "flightdeck",
+}
+
+_SKIP_PARTS = {"", "Users", "home", "Desktop", "Documents", "Projects", "code", "dev", "workspace"}
+_HOME_USER_RE = re.compile(r"^-(?:Users|home)-([^-]+)")
+# Labels the old per-file rule wrote into claude_usage_breakdown_days for
+# transcripts of subagents and workflows. Those rows cannot be traced back to
+# the project that spawned them, so they are left out of the project list.
+_LEGACY_JUNK_RE = re.compile(r"^(subagents|workflows|wf_.*)$")
+
+
+def _project_dir(jsonl_path: Path, data_dir: Path) -> str:
+    """The project directory a transcript belongs to: the first directory
+    under the data dir. Subagent and workflow transcripts sit deeper
+    (<project>/<session>/subagents/...) and belong to that same project."""
+    try:
+        rel = jsonl_path.relative_to(data_dir).parts
+    except ValueError:
+        rel = ()
+    return rel[0] if len(rel) > 1 else jsonl_path.parent.name
+
+
+def _project_key(dir_name: str) -> str:
+    """Stable label for a project directory such as `-Users-me-dev-My-App`.
+
+    Claude Code writes the working directory with every separator turned into
+    `-`, so the path cannot be recovered exactly; the label is the last two
+    words that are not path furniture. This is also the name stored in
+    claude_usage_breakdown_days, so it must not change for a directory that
+    already has history. `--` marks a hidden directory (`/.claude/worktrees/…`):
+    everything from there on is dropped so a worktree counts as its project.
+    """
+    head = dir_name.split("--", 1)[0] or dir_name
+    meaningful = [p for p in head.split("-") if p and p not in _SKIP_PARTS]
     if not meaningful:
         return dir_name
     return "-".join(meaningful[-2:]) if len(meaningful) >= 2 else meaningful[-1]
+
+
+def _home_user(dir_name: str) -> str | None:
+    """The account name in a project directory name (`-Users-<name>-...`)."""
+    m = _HOME_USER_RE.match(dir_name)
+    return m.group(1) if m else None
+
+
+def _display_name(key: str, home_users: frozenset[str] | set[str] = frozenset()) -> str | None:
+    """Public name for a stored project label, or None when it is not a
+    project: PROJECT_LABELS first, then the general rules."""
+    if key in PROJECT_LABELS:
+        return PROJECT_LABELS[key]
+    if _LEGACY_JUNK_RE.match(key) or not any(c.isalnum() for c in key):
+        return None
+    if key in home_users:
+        # Sessions started in the home directory itself (or ~/dev, ~/Desktop).
+        return None
+    for user in home_users:
+        if key.startswith(f"{user}-"):
+            key = key[len(user) + 1:]
+            break
+    return PROJECT_LABELS.get(key, key) if key else None
+
+
+def _public_projects(projects: dict, home_users: frozenset[str] | set[str] = frozenset()) -> dict:
+    """Regroup per-label aggregates under their public names, dropping the
+    ones that are hidden or are not projects."""
+    out: dict[str, dict] = {}
+    for key, v in projects.items():
+        name = _display_name(key, home_users)
+        if name is None:
+            continue
+        if name not in out:
+            out[name] = {"tokens": 0, "cost_cents": 0.0, "sessions": set(), "extra_sessions": 0, "days": {}}
+        o = out[name]
+        o["tokens"] += v["tokens"]
+        o["cost_cents"] += v["cost_cents"]
+        if isinstance(v["sessions"], set):
+            o["sessions"] |= v["sessions"]
+        else:
+            o["extra_sessions"] += v["sessions"]
+        o["extra_sessions"] += v.get("extra_sessions", 0)
+        for day_str, dv in v["days"].items():
+            od = o["days"].setdefault(day_str, {"tokens": 0, "cost_cents": 0.0})
+            od["tokens"] += dv["tokens"]
+            od["cost_cents"] += dv["cost_cents"]
+    return out
 
 
 def _week_key(day_str: str) -> str:
@@ -58,6 +143,7 @@ def _scan_jsonl() -> dict:
     days: dict[str, dict] = {}
     models_agg: dict[str, dict] = {}
     projects: dict[str, dict] = {}
+    home_users: set[str] = set()
 
     for data_dir in CLAUDE_DATA_DIRS:
         if not data_dir.exists():
@@ -66,7 +152,11 @@ def _scan_jsonl() -> dict:
             if "memory" in jsonl_file.parts:
                 continue
 
-            project = _project_name(jsonl_file)
+            project_dir = _project_dir(jsonl_file, data_dir)
+            project = _project_key(project_dir)
+            user = _home_user(project_dir)
+            if user:
+                home_users.add(user)
 
             try:
                 with open(jsonl_file, encoding="utf-8", errors="ignore") as f:
@@ -151,7 +241,7 @@ def _scan_jsonl() -> dict:
             except (OSError, PermissionError):
                 continue
 
-    return {"days": days, "models": models_agg, "projects": projects}
+    return {"days": days, "models": models_agg, "projects": projects, "home_users": home_users}
 
 
 def _sess_count(v: dict) -> int:
@@ -161,8 +251,12 @@ def _sess_count(v: dict) -> int:
     return (len(s) if isinstance(s, set) else s) + v.get("extra_sessions", 0)
 
 
-def _build_result(days: dict, models_agg: dict, projects: dict) -> dict:
+def _build_result(
+    days: dict, models_agg: dict, projects: dict,
+    home_users: frozenset[str] | set[str] = frozenset(),
+) -> dict:
     """Convert raw aggregation dicts into the final API response shape."""
+    projects = _public_projects(projects, home_users)
     sorted_day_keys = sorted(days.keys())
     days_list = [
         {
@@ -449,7 +543,7 @@ async def claude_usage():
             pd["tokens"] += r.tokens
             pd["cost_cents"] += r.cost_cents
 
-    result_data = _build_result(merged_days, models_agg, projects)
+    result_data = _build_result(merged_days, models_agg, projects, scan["home_users"])
     await cache.set("claude:usage", result_data, ttl=CACHE_TTL)
     return result_data
 
