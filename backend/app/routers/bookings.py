@@ -1,5 +1,6 @@
 import logging
 import os
+import time
 from datetime import date, datetime, timedelta, time as dt_time
 from html import escape
 from zoneinfo import ZoneInfo
@@ -46,7 +47,120 @@ async def _send_booking_imessage(booking, admin_tz: str = "America/Denver"):
         f"Accept: {accept_url}\n"
         f"Decline: {decline_url}"
     )
-    await imessage_service.send_alert(msg)
+    return await imessage_service.send_alert(msg)
+
+
+async def _send_reminder_imessage(booking, admin_tz: str = "America/Denver"):
+    """Text Nathan the one-hour reminder for a confirmed call."""
+    time_str = _fmt_time(booking.start_at, admin_tz)
+    zoom_url = booking.zoom_join_url or "No Zoom link"
+    msg = (
+        f"Reminder: Call in ~1 hour\n"
+        f"{booking.visitor_name} — {booking.topic}\n"
+        f"Time: {time_str}\n"
+        f"Zoom: {zoom_url}"
+    )
+    return await imessage_service.send_alert(msg)
+
+
+# ── Side effects (email, Zoom, iMessage) ─────────────────────────────────────
+# A booking must go through even when a notification or Zoom call fails, so
+# these never raise into the request. They are not allowed to fail quietly
+# either: every failure is logged with the booking id and Nathan is texted,
+# at most once per channel per ALERT_COOLDOWN_SECONDS so an outage cannot
+# produce a burst of texts.
+
+ALERT_COOLDOWN_SECONDS = 3600
+_alert_fallback: dict[str, float] = {}  # used only while Redis is unreachable
+
+
+async def _claim_alert_slot(channel: str) -> bool:
+    """True if no alert for this channel went out within the cooldown."""
+    key = f"booking:alert:{channel}"
+    try:
+        return bool(await get_redis().set(key, "1", nx=True, ex=ALERT_COOLDOWN_SECONDS))
+    except Exception as e:
+        log.warning("booking alert de-dup: Redis unavailable (%s), using process memory", type(e).__name__)
+    now = time.monotonic()
+    if now - _alert_fallback.get(key, float("-inf")) < ALERT_COOLDOWN_SECONDS:
+        return False
+    _alert_fallback[key] = now
+    return True
+
+
+async def _release_alert_slot(channel: str) -> None:
+    key = f"booking:alert:{channel}"
+    _alert_fallback.pop(key, None)
+    try:
+        await get_redis().delete(key)
+    except Exception as e:
+        log.debug("booking alert de-dup: could not release %s (%s); it expires on its own",
+                  key, type(e).__name__)
+
+
+async def _report_failure(channel: str, effect: str, booking_id, reason: str) -> None:
+    """Text Nathan that a booking side effect failed. Never raises.
+
+    The text carries the effect, the booking id and the error class only: no
+    visitor details, links or tokens.
+    """
+    try:
+        if not await _claim_alert_slot(channel):
+            log.info("booking alert muted (cooldown): channel=%s effect=%r booking_id=%s",
+                     channel, effect, booking_id)
+            return
+        ref = f"booking #{booking_id}" if booking_id is not None else "a booking being created"
+        sent = await imessage_service.send_alert(
+            f"nathanblatter.com {ref}: {effect} failed ({reason}). "
+            f"Check the api logs; further {channel} failures are muted for "
+            f"{ALERT_COOLDOWN_SECONDS // 60} min."
+        )
+        if sent is False:
+            # Not delivered: free the slot so the next failure tries again.
+            await _release_alert_slot(channel)
+            log.error("booking alert not delivered: channel=%s effect=%r booking_id=%s",
+                      channel, effect, booking_id)
+    except Exception as e:
+        log.error("booking alert raised: channel=%s effect=%r booking_id=%s error=%s",
+                  channel, effect, booking_id, type(e).__name__)
+
+
+async def _side_effect(channel: str, effect: str, booking_id, call):
+    """Run one booking side effect; log and alert on failure instead of raising.
+
+    `channel` is "email", "zoom" or "imessage" (the de-dup bucket), `effect` a
+    short human label, `call` a zero-argument callable returning the awaitable,
+    so that building its arguments (action tokens) is covered too. A result of
+    False counts as failure: the email and iMessage senders report failure that
+    way instead of raising. Returns the result, or None on failure.
+    """
+    try:
+        result = await call()
+    except Exception as e:
+        reason = type(e).__name__
+        log.error("booking side effect failed: effect=%r booking_id=%s error=%s: %s",
+                  effect, booking_id, reason, str(e)[:300], exc_info=True)
+    else:
+        if result is not False:
+            return result
+        reason = "send not accepted"
+        log.error("booking side effect failed: effect=%r booking_id=%s error=%s",
+                  effect, booking_id, reason)
+    await _report_failure(channel, effect, booking_id, reason)
+    return None
+
+
+async def _attach_zoom_meeting(booking) -> None:
+    """Create the Zoom meeting for a booking being confirmed and store its link.
+    On failure the booking is still confirmed, without a link, and Nathan is told."""
+    zoom = await _side_effect("zoom", "Zoom meeting creation", booking.id, lambda: create_meeting(
+        topic=f"Call with Nathan and {booking.visitor_name}",
+        start_at=booking.start_at,
+        duration_minutes=booking.duration_minutes,
+    ))
+    if zoom:
+        booking.zoom_join_url = zoom["join_url"]
+        booking.zoom_meeting_id = zoom["meeting_id"]
 
 
 SETTINGS_ID = 1
@@ -293,21 +407,15 @@ async def create_booking(payload: schemas.BookingCreate, request: Request, db: A
     await db.commit()
     await db.refresh(booking)
 
-    # Send notifications (fire and forget)
-    try:
-        accept_token = create_action_token("accept", booking.id)
-        decline_token = create_action_token("decline", booking.id)
-        await send_booking_request_email(booking, settings.timezone, accept_token, decline_token)
-    except Exception:
-        pass
-    try:
-        await send_booking_received_email(booking)
-    except Exception:
-        pass
-    try:
-        await _send_booking_imessage(booking, settings.timezone)
-    except Exception:
-        pass
+    # Notifications: the request is saved either way (see _side_effect).
+    await _side_effect("email", "request email to Nathan", booking.id, lambda: send_booking_request_email(
+        booking, settings.timezone,
+        create_action_token("accept", booking.id), create_action_token("decline", booking.id),
+    ))
+    await _side_effect("email", "request-received email to the visitor", booking.id,
+                       lambda: send_booking_received_email(booking))
+    await _side_effect("imessage", "new-request iMessage", booking.id,
+                       lambda: _send_booking_imessage(booking, settings.timezone))
 
     return booking
 
@@ -335,28 +443,16 @@ async def handle_action(token: str, db: AsyncSession = Depends(get_db)):
             return _action_result_html("Already Handled", f"This booking has already been {booking.status.value}.")
 
         # Create Zoom meeting
-        try:
-            zoom = await create_meeting(
-                topic=f"Call with Nathan and {booking.visitor_name}",
-                start_at=booking.start_at,
-                duration_minutes=booking.duration_minutes,
-            )
-            if zoom:
-                booking.zoom_join_url = zoom["join_url"]
-                booking.zoom_meeting_id = zoom["meeting_id"]
-        except Exception as e:
-            log.warning("Zoom meeting creation failed: %s", e)
+        await _attach_zoom_meeting(booking)
 
         booking.status = models.BookingStatus.confirmed
         booking.decided_at = datetime.now(ZoneInfo("UTC"))
         await db.commit()
         await db.refresh(booking)
 
-        try:
-            cancel_token = create_action_token("cancel", booking.id, hours=168)
-            await send_booking_confirmed_email(booking, settings.timezone, cancel_token)
-        except Exception:
-            pass
+        await _side_effect("email", "confirmation email", booking.id, lambda: send_booking_confirmed_email(
+            booking, settings.timezone, create_action_token("cancel", booking.id, hours=168),
+        ))
 
         return _action_result_html(
             "Booking Accepted",
@@ -372,10 +468,8 @@ async def handle_action(token: str, db: AsyncSession = Depends(get_db)):
         await db.commit()
         await db.refresh(booking)
 
-        try:
-            await send_booking_declined_email(booking)
-        except Exception:
-            pass
+        await _side_effect("email", "declined email", booking.id,
+                           lambda: send_booking_declined_email(booking))
 
         return _action_result_html(
             "Booking Declined",
@@ -392,20 +486,17 @@ async def handle_action(token: str, db: AsyncSession = Depends(get_db)):
 
         # Delete Zoom meeting if exists
         if booking.zoom_meeting_id:
-            try:
-                await delete_meeting(booking.zoom_meeting_id)
-            except Exception:
-                pass
+            await _side_effect("zoom", "Zoom meeting deletion", booking.id,
+                               lambda: delete_meeting(booking.zoom_meeting_id))
 
         booking.status = models.BookingStatus.cancelled
         booking.decided_at = datetime.now(ZoneInfo("UTC"))
         await db.commit()
         await db.refresh(booking)
 
-        try:
-            await send_booking_cancelled_email(booking, settings.timezone, cancelled_by_visitor=True)
-        except Exception:
-            pass
+        await _side_effect("email", "cancellation email", booking.id, lambda: send_booking_cancelled_email(
+            booking, settings.timezone, cancelled_by_visitor=True,
+        ))
 
         msg = "Your booking has been cancelled."
         if was_confirmed:
@@ -465,28 +556,16 @@ async def admin_create_booking(
     )
 
     # Create Zoom meeting
-    try:
-        zoom = await create_meeting(
-            topic=f"Call with Nathan and {payload.visitor_name}",
-            start_at=start_at,
-            duration_minutes=payload.duration_minutes,
-        )
-        if zoom:
-            booking.zoom_join_url = zoom["join_url"]
-            booking.zoom_meeting_id = zoom["meeting_id"]
-    except Exception as e:
-        log.warning("Zoom meeting creation failed: %s", e)
+    await _attach_zoom_meeting(booking)
 
     db.add(booking)
     await db.commit()
     await db.refresh(booking)
 
     # Send confirmation email with cancel token
-    try:
-        cancel_token = create_action_token("cancel", booking.id, hours=168)
-        await send_booking_confirmed_email(booking, settings.timezone, cancel_token)
-    except Exception:
-        pass
+    await _side_effect("email", "confirmation email", booking.id, lambda: send_booking_confirmed_email(
+        booking, settings.timezone, create_action_token("cancel", booking.id, hours=168),
+    ))
 
     return booking
 
@@ -510,17 +589,7 @@ async def accept_booking(
     settings = await _get_settings(db)
 
     # Create Zoom meeting
-    try:
-        zoom = await create_meeting(
-            topic=f"Call with Nathan and {booking.visitor_name}",
-            start_at=booking.start_at,
-            duration_minutes=booking.duration_minutes,
-        )
-        if zoom:
-            booking.zoom_join_url = zoom["join_url"]
-            booking.zoom_meeting_id = zoom["meeting_id"]
-    except Exception as e:
-        log.warning("Zoom meeting creation failed: %s", e)
+    await _attach_zoom_meeting(booking)
 
     booking.status = models.BookingStatus.confirmed
     booking.decided_at = datetime.now(ZoneInfo("UTC"))
@@ -531,11 +600,9 @@ async def accept_booking(
     await db.refresh(booking)
 
     # Send confirmation emails with cancel token for visitor
-    try:
-        cancel_token = create_action_token("cancel", booking.id, hours=168)
-        await send_booking_confirmed_email(booking, settings.timezone, cancel_token)
-    except Exception:
-        pass
+    await _side_effect("email", "confirmation email", booking.id, lambda: send_booking_confirmed_email(
+        booking, settings.timezone, create_action_token("cancel", booking.id, hours=168),
+    ))
 
     return booking
 
@@ -564,10 +631,8 @@ async def decline_booking(
     await db.commit()
     await db.refresh(booking)
 
-    try:
-        await send_booking_declined_email(booking)
-    except Exception:
-        pass
+    await _side_effect("email", "declined email", booking.id,
+                       lambda: send_booking_declined_email(booking))
 
     return booking
 
@@ -589,20 +654,17 @@ async def cancel_booking(
 
     # If confirmed with Zoom meeting, delete it
     if booking.zoom_meeting_id:
-        try:
-            await delete_meeting(booking.zoom_meeting_id)
-        except Exception:
-            pass
+        await _side_effect("zoom", "Zoom meeting deletion", booking.id,
+                           lambda: delete_meeting(booking.zoom_meeting_id))
 
     settings = await _get_settings(db)
 
     # Send cancel notification before deleting
     if booking.status in (models.BookingStatus.pending, models.BookingStatus.confirmed):
         booking.status = models.BookingStatus.cancelled
-        try:
-            await send_booking_cancelled_email(booking, settings.timezone, cancelled_by_visitor=False)
-        except Exception:
-            pass
+        await _side_effect("email", "cancellation email", booking.id, lambda: send_booking_cancelled_email(
+            booking, settings.timezone, cancelled_by_visitor=False,
+        ))
 
     await db.delete(booking)
     await db.commit()
@@ -750,10 +812,8 @@ async def auto_decline_expired():
             booking.status = models.BookingStatus.declined
             booking.admin_note = "Auto-declined: request expired"
             booking.decided_at = datetime.now(ZoneInfo("UTC"))
-            try:
-                await send_booking_declined_email(booking)
-            except Exception:
-                pass
+            await _side_effect("email", "declined email", booking.id,
+                               lambda: send_booking_declined_email(booking))
             count += 1
         await db.commit()
         return f"{count} bookings auto-declined"
@@ -780,19 +840,10 @@ async def send_booking_reminders():
         settings = await _get_settings(db)
         count = 0
         for booking in bookings_list:
-            try:
-                await send_booking_reminder_email(booking, settings.timezone)
-                time_str = _fmt_time(booking.start_at, settings.timezone)
-                zoom_url = booking.zoom_join_url or "No Zoom link"
-                msg = (
-                    f"Reminder: Call in ~1 hour\n"
-                    f"{booking.visitor_name} — {booking.topic}\n"
-                    f"Time: {time_str}\n"
-                    f"Zoom: {zoom_url}"
-                )
-                await imessage_service.send_alert(msg)
-            except Exception:
-                pass
+            await _side_effect("email", "reminder email", booking.id,
+                               lambda: send_booking_reminder_email(booking, settings.timezone))
+            await _side_effect("imessage", "reminder iMessage", booking.id,
+                               lambda: _send_reminder_imessage(booking, settings.timezone))
             booking.reminder_sent_at = datetime.now(ZoneInfo("UTC"))
             count += 1
         await db.commit()

@@ -12,18 +12,28 @@ ALERT_RECIPIENT = os.getenv("NATHAN_PHONE", "")
 _client = httpx.AsyncClient(timeout=5.0)
 
 
-async def send_alert(message: str) -> None:
-    """Send an iMessage alert to the configured recipient."""
+async def send_alert(message: str) -> bool:
+    """Send an iMessage alert to the configured recipient.
+
+    Never raises. Returns False only when a send was attempted and did not go
+    through (relay unreachable or a non-2xx answer); True when it was sent or
+    when alerts are not configured (local dev, tests).
+    """
     if not IMESSAGE_API_KEY or not ALERT_RECIPIENT:
-        return
+        return True
     try:
-        await _client.post(
+        resp = await _client.post(
             f"{IMESSAGE_API_URL}/send",
             json={"recipient": ALERT_RECIPIENT, "message": message},
             headers={"X-API-Key": IMESSAGE_API_KEY, "Content-Type": "application/json"},
         )
-    except httpx.HTTPError:
-        log.warning("iMessage alert failed")
+    except httpx.HTTPError as e:
+        log.warning("iMessage alert failed: %s", type(e).__name__)
+        return False
+    if resp.status_code >= 300:
+        log.warning("iMessage alert failed: relay answered %s", resp.status_code)
+        return False
+    return True
 
 
 async def geo_lookup(ip: str) -> str:
