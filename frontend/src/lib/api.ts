@@ -1090,8 +1090,6 @@ export const api = {
     list: () => request<CourseworkResponse[]>('GET', '/about/coursework'),
     create: (data: Omit<CourseworkResponse, 'id'>) =>
       request<CourseworkResponse>('POST', '/about/coursework', data),
-    update: (id: number, data: Partial<Omit<CourseworkResponse, 'id'>>) =>
-      request<CourseworkResponse>('PUT', `/about/coursework/${id}`, data),
     delete: (id: number) => request<void>('DELETE', `/about/coursework/${id}`),
   },
 
@@ -1408,7 +1406,6 @@ export const api = {
   },
 
   bio: {
-    page: () => request<BioPagePublicResponse>('GET', '/bio'),
     links: {
       list: () => request<BioLinkResponse[]>('GET', '/bio/links'),
       create: (data: Omit<BioLinkResponse, 'id' | 'clicks'>) =>
@@ -1429,11 +1426,6 @@ export const api = {
 
     organizations: {
       list: () => request<OrganizationResponse[]>('GET', '/crm/organizations'),
-      create: (data: Partial<OrganizationResponse>) =>
-        request<OrganizationResponse>('POST', '/crm/organizations', data),
-      update: (id: string, data: Partial<OrganizationResponse>) =>
-        request<OrganizationResponse>('PUT', `/crm/organizations/${id}`, data),
-      delete: (id: string) => request<void>('DELETE', `/crm/organizations/${id}`),
     },
 
     contacts: {
@@ -1442,8 +1434,6 @@ export const api = {
       get: (id: string) => request<ContactDetail>('GET', `/crm/contacts/${id}`),
       create: (data: Partial<ContactResponse>) =>
         request<ContactResponse>('POST', '/crm/contacts', data),
-      update: (id: string, data: Partial<ContactResponse>) =>
-        request<ContactResponse>('PUT', `/crm/contacts/${id}`, data),
       delete: (id: string) => request<void>('DELETE', `/crm/contacts/${id}`),
       addActivity: (id: string, data: { type: ActivityType; body_md?: string; engagement_id?: string }) =>
         request<ActivityResponse>('POST', `/crm/contacts/${id}/activities`, data),
@@ -1452,8 +1442,6 @@ export const api = {
     deals: {
       list: () => request<DealResponse[]>('GET', '/crm/deals'),
       create: (data: Partial<DealResponse>) => request<DealResponse>('POST', '/crm/deals', data),
-      update: (id: string, data: Partial<DealResponse>) =>
-        request<DealResponse>('PUT', `/crm/deals/${id}`, data),
       setStage: (id: string, data: { stage: DealStage; lost_reason?: string }) =>
         request<{ deal: DealResponse; engagement?: EngagementResponse }>('POST', `/crm/deals/${id}/stage`, data),
       delete: (id: string) => request<void>('DELETE', `/crm/deals/${id}`),
@@ -1464,9 +1452,6 @@ export const api = {
       get: (id: string) => request<EngagementDetail>('GET', `/crm/engagements/${id}`),
       create: (data: Partial<EngagementResponse>) =>
         request<EngagementResponse>('POST', '/crm/engagements', data),
-      update: (id: string, data: Partial<EngagementResponse>) =>
-        request<EngagementResponse>('PUT', `/crm/engagements/${id}`, data),
-      delete: (id: string) => request<void>('DELETE', `/crm/engagements/${id}`),
     },
 
     contracts: {
@@ -1481,24 +1466,16 @@ export const api = {
     },
 
     timeEntries: {
-      list: (engagementId: string, unbilled = false) =>
-        request<TimeEntryResponse[]>('GET', `/crm/time-entries?engagement_id=${engagementId}${unbilled ? '&unbilled=true' : ''}`),
       create: (data: { engagement_id: string; entry_date: string; minutes: number; description?: string; billable?: boolean; rate_cents_override?: number }) =>
         request<TimeEntryResponse>('POST', '/crm/time-entries', data),
-      update: (id: string, data: Partial<TimeEntryResponse>) =>
-        request<TimeEntryResponse>('PUT', `/crm/time-entries/${id}`, data),
       delete: (id: string) => request<void>('DELETE', `/crm/time-entries/${id}`),
     },
 
     invoices: {
       list: (engagementId?: string) =>
         request<InvoiceResponse[]>('GET', engagementId ? `/crm/invoices?engagement_id=${engagementId}` : '/crm/invoices'),
-      create: (data: { engagement_id: string; issue_date?: string; due_date?: string; currency?: string; tax_cents?: number; notes?: string; line_items?: InvoiceLineItem[] }) =>
-        request<InvoiceResponse>('POST', '/crm/invoices', data),
       generate: (data: { engagement_id: string; mode: BillingType; due_date?: string; tax_cents?: number; period_start?: string; period_end?: string }) =>
         request<InvoiceResponse>('POST', '/crm/invoices/generate', data),
-      update: (id: string, data: { status?: InvoiceStatus; issue_date?: string; due_date?: string; tax_cents?: number; notes?: string; line_items?: InvoiceLineItem[] }) =>
-        request<InvoiceResponse>('PUT', `/crm/invoices/${id}`, data),
       send: (id: string) => request<InvoiceResponse>('POST', `/crm/invoices/${id}/send`),
       remind: (id: string) => request<InvoiceResponse>('POST', `/crm/invoices/${id}/remind`),
       recordPayment: (id: string, data: { amount_cents: number; method?: PaymentMethod; reference?: string; note?: string }) =>
