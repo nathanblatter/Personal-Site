@@ -20,8 +20,10 @@ jobs:
         uses: actions/setup-node@v5
         with:
           node-version: 24
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
+          # No Actions cache: this runner is a persistent Mac whose ~/.npm survives
+          # between runs, so `npm ci` below installs from it. Restoring the cache
+          # from GitHub cost ~145 s per deploy (2.5 GB download + untar).
+          package-manager-cache: false
 
       - name: Frontend gates (lint + typecheck + build)
         run: |
