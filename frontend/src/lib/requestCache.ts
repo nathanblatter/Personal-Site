@@ -19,7 +19,3 @@ export function cached<T>(key: string, fn: () => Promise<T>, ttlMs = Infinity): 
   store.set(key, { promise, expires: Date.now() + ttlMs })
   return promise
 }
-
-export function invalidate(key: string) {
-  store.delete(key)
-}

@@ -6,7 +6,7 @@ import {
 
 // Names referenced by editable site content (/now, /uses). The string is what
 // gets stored in the DB; the admin editor offers these as icon options.
-export const CONTENT_ICONS: Record<string, LucideIcon> = {
+const CONTENT_ICONS: Record<string, LucideIcon> = {
   Hammer, BookOpen, Compass, Coffee, Laptop, Code2, Server, Wrench,
   Sparkles, Rocket, Target, Heart, Music, Dumbbell, Camera, Globe,
   Database, Cloud, Terminal, Cpu,

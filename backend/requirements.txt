@@ -4,8 +4,6 @@ sqlalchemy[asyncio]==2.0.35
 asyncpg==0.29.0
 alembic==1.13.3
 pydantic==2.9.2
-pydantic-settings==2.5.2
-aiofiles==24.1.0
 aiosmtplib==3.0.2
 redis[asyncio]==5.2.1
 PyJWT==2.13.0
