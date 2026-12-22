@@ -1,5 +1,8 @@
+import hashlib
+import inspect
 import io
 import logging
+import os
 import re
 import textwrap
 from datetime import datetime, timezone
@@ -7,10 +10,13 @@ from fastapi import APIRouter, Cookie, Depends, Header, HTTPException, Query
 from fastapi.responses import Response
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
+import PIL
 from PIL import Image, ImageDraw, ImageFont
 
 from app.database import get_db
 from app import models, resume_cache
+from app.cache import cache
+from app.content_cache import ContentCache, content_key
 from app.auth import is_admin_token
 from app.utils import sort_experience
 
@@ -44,8 +50,27 @@ STATIC_PAGES = [
     "/uses",
 ]
 
-# OG images are binary blobs — keep in-memory (not worth serializing to Redis)
-_og_cache: dict[str, bytes] = {}
+# OG cards are cached by content (app/content_cache.py, the mechanism behind
+# /resume.pdf): the key is a hash of what is drawn plus the drawing code, so an
+# edited title, subtitle or tag list is a miss on the next request and no write
+# route has to bust anything. Process memory holds the most recently used cards.
+OG_TTL_SECONDS = 7 * 24 * 3600  # only clears out cards for content that no longer exists
+_OG_MEMORY_ENTRIES = 64  # about 25 KB each
+# Browsers, Cloudflare (.png is cached at the edge by extension) and scrapers may
+# keep a card for a day. The og:image URL in the page carries ?v=<content hash>,
+# so an edited post points them at a URL they have not seen.
+OG_CACHE_CONTROL = "public, max-age=86400"
+
+_OG_FONT_DIR = "/usr/share/fonts/truetype/dejavu"
+
+_og_cache = ContentCache(
+    "og:png",
+    memory_entries=_OG_MEMORY_ENTRIES,
+    ttl=OG_TTL_SECONDS,
+    is_valid=lambda blob: blob.startswith(b"\x89PNG"),
+    backend=lambda: cache,  # looked up per call: tests replace this module's ``cache``
+)
+_og_fingerprint: str | None = None
 
 
 def _generate_og_image(title: str, tags: list[str], subtitle: str = "") -> bytes:
@@ -56,10 +81,10 @@ def _generate_og_image(title: str, tags: list[str], subtitle: str = "") -> bytes
 
     # Try to load a nice font, fall back to default
     try:
-        font_title = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 48)
-        font_sub = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 24)
-        font_tag = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf", 18)
-        font_brand = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf", 20)
+        font_title = ImageFont.truetype(f"{_OG_FONT_DIR}/DejaVuSans-Bold.ttf", 48)
+        font_sub = ImageFont.truetype(f"{_OG_FONT_DIR}/DejaVuSans.ttf", 24)
+        font_tag = ImageFont.truetype(f"{_OG_FONT_DIR}/DejaVuSansMono.ttf", 18)
+        font_brand = ImageFont.truetype(f"{_OG_FONT_DIR}/DejaVuSansMono-Bold.ttf", 20)
     except OSError:
         font_title = ImageFont.load_default(48)
         font_sub = ImageFont.load_default(24)
@@ -114,57 +139,101 @@ def _generate_og_image(title: str, tags: list[str], subtitle: str = "") -> bytes
     return buf.getvalue()
 
 
+def og_fingerprint() -> str:
+    """Hash of the drawing code, Pillow and whether the image's fonts are installed.
 
+    A deploy that changes the card's look has to produce new cards even though no
+    row changed.
+    """
+    global _og_fingerprint
+    if _og_fingerprint is None:
+        h = hashlib.sha256()
+        h.update(inspect.getsource(_generate_og_image).encode())
+        h.update(PIL.__version__.encode())
+        h.update(b"fonts" if os.path.isdir(_OG_FONT_DIR) else b"default-font")
+        _og_fingerprint = h.hexdigest()
+    return _og_fingerprint
+
+
+# The three *_og_inputs functions return exactly the arguments the card is drawn
+# from. They feed both the drawing and the cache key, so the two cannot drift.
+def blog_og_inputs(post) -> dict:
+    return {"title": post.title, "tags": list(post.tags or []), "subtitle": post.subtitle or ""}
+
+
+def project_og_inputs(project) -> dict:
+    return {"title": project.title, "tags": list(project.tags or []), "subtitle": clean_description(project.description, 90)}
+
+
+def page_og_inputs(slug: str) -> dict | None:
+    meta = PAGE_OG.get(slug)
+    if not meta:
+        return None
+    return {"title": meta["title"], "tags": list(meta.get("tags", [])), "subtitle": meta.get("subtitle", "")}
+
+
+def og_cache_key(inputs: dict) -> str:
+    return content_key(og_fingerprint(), inputs)
+
+
+def og_image_url(path: str, inputs: dict) -> str:
+    """Absolute og:image URL with the card's content hash as ``?v=``.
+
+    The route ignores ``v``; it is there so that a card whose content changed has
+    a URL no CDN or scraper has stored.
+    """
+    return f"{DOMAIN}{path}?v={og_cache_key(inputs)[:12]}"
+
+
+async def _og_response(inputs: dict, if_none_match: str | None) -> Response:
+    key = og_cache_key(inputs)
+    png, _ = await _og_cache.get_or_build(key, lambda: (_generate_og_image(**inputs), True))
+    etag = f'"{key[:32]}"'
+    headers = {"Cache-Control": OG_CACHE_CONTROL, "ETag": etag}
+    if _etag_matches(if_none_match, etag):
+        return Response(status_code=304, headers=headers)
+    return Response(content=png, media_type="image/png", headers=headers)
+
+
+# The row is read on every request and hashed; only the drawing is skipped.
 @router.get("/og/{slug}.png", include_in_schema=False)
-async def og_image(slug: str, db: AsyncSession = Depends(get_db)):
-    if slug in _og_cache:
-        return Response(content=_og_cache[slug], media_type="image/png", headers={"Cache-Control": "public, max-age=86400"})
-
+async def og_image(
+    slug: str,
+    if_none_match: str | None = Header(default=None),
+    db: AsyncSession = Depends(get_db),
+):
     result = await db.execute(
         select(models.BlogPost).where(models.BlogPost.slug == slug)
     )
     post = result.scalar_one_or_none()
     if not post:
         raise HTTPException(status_code=404, detail="Post not found")
-
-    png = _generate_og_image(post.title, post.tags or [], post.subtitle or "")
-    _og_cache[slug] = png
-    return Response(content=png, media_type="image/png", headers={"Cache-Control": "public, max-age=86400"})
+    return await _og_response(blog_og_inputs(post), if_none_match)
 
 
 @router.get("/og/project/{project_id}.png", include_in_schema=False)
-async def project_og_image(project_id: str, db: AsyncSession = Depends(get_db)):
+async def project_og_image(
+    project_id: str,
+    if_none_match: str | None = Header(default=None),
+    db: AsyncSession = Depends(get_db),
+):
     """Branded OG card for a case study (title + tags + one-line summary)."""
-    cache_key = f"project:{project_id}"
-    if cache_key in _og_cache:
-        return Response(content=_og_cache[cache_key], media_type="image/png", headers={"Cache-Control": "public, max-age=86400"})
-
     result = await db.execute(
         select(models.Project).where(models.Project.project_id == project_id)
     )
     project = result.scalar_one_or_none()
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
-
-    png = _generate_og_image(project.title, project.tags or [], clean_description(project.description, 90))
-    _og_cache[cache_key] = png
-    return Response(content=png, media_type="image/png", headers={"Cache-Control": "public, max-age=86400"})
+    return await _og_response(project_og_inputs(project), if_none_match)
 
 
 @router.get("/og/page/{slug}.png", include_in_schema=False)
-async def page_og_image(slug: str):
+async def page_og_image(slug: str, if_none_match: str | None = Header(default=None)):
     """Branded OG card for a static content page (driven by the title/description map)."""
-    cache_key = f"page:{slug}"
-    if cache_key in _og_cache:
-        return Response(content=_og_cache[cache_key], media_type="image/png", headers={"Cache-Control": "public, max-age=86400"})
-
-    meta = PAGE_OG.get(slug)
-    if not meta:
+    inputs = page_og_inputs(slug)
+    if inputs is None:
         raise HTTPException(status_code=404, detail="Page not found")
-
-    png = _generate_og_image(meta["title"], meta.get("tags", []), meta.get("subtitle", ""))
-    _og_cache[cache_key] = png
-    return Response(content=png, media_type="image/png", headers={"Cache-Control": "public, max-age=86400"})
+    return await _og_response(inputs, if_none_match)
 
 
 # Branded-OG-image source for static pages. Keyed by route (no leading slash).

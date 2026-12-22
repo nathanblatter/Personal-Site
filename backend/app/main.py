@@ -233,7 +233,8 @@ def _static_og_html(route: str, index_html: str, site_description: str | None = 
     desc = escape(site_description if (route == "" and site_description) else og["description"])
     url = og["url"]
     # Content pages get a branded title-card; home/about keep the personal headshot.
-    image = f"{DOMAIN}/og/page/{route}.png" if route in seo.PAGE_OG else f"{DOMAIN}/headshot.webp"
+    page_og = seo.page_og_inputs(route)
+    image = seo.og_image_url(f"/og/page/{route}.png", page_og) if page_og else f"{DOMAIN}/headshot.webp"
     og_tags = (
         f'<meta property="og:title" content="{title}" />\n'
         f'    <meta property="og:description" content="{desc}" />\n'
@@ -505,7 +506,7 @@ async def _blog_og_html(slug: str, index_html: str) -> str | None:
     title = escape(f"{post.title} — Nathan Blatter")
     desc = escape(post.excerpt or post.subtitle or post.title)
     url = f"{DOMAIN}/blog/{post.slug}"
-    image = f"{DOMAIN}/og/{post.slug}.png"
+    image = seo.og_image_url(f"/og/{post.slug}.png", seo.blog_og_inputs(post))
 
     jsonld = _json.dumps({
         "@context": "https://schema.org",
@@ -558,7 +559,7 @@ async def _case_study_og_html(project_id: str, index_html: str) -> str | None:
     title = escape(f"{project.title} — Nathan Blatter")
     desc = escape(seo.clean_description(project.description))
     url = f"{DOMAIN}/projects/{project.project_id}"
-    image = f"{DOMAIN}/og/project/{project.project_id}.png"
+    image = seo.og_image_url(f"/og/project/{project.project_id}.png", seo.project_og_inputs(project))
 
     jsonld = _json.dumps({
         "@context": "https://schema.org",
