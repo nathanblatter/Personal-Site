@@ -36,15 +36,14 @@ async def send_alert(message: str) -> bool:
     return True
 
 
-async def geo_lookup(ip: str) -> str:
-    """Look up location from IP, returns empty string on failure."""
+async def geo_lookup(ip: str) -> tuple[str, bool]:
+    """(location, whether the IP belongs to a hosting provider). ("", False) on failure."""
     try:
-        geo = await _client.get(f"http://ip-api.com/json/{ip}?fields=city,regionName,country", timeout=3.0)
+        geo = await _client.get(f"http://ip-api.com/json/{ip}?fields=city,regionName,country,hosting", timeout=3.0)
         if geo.status_code == 200:
             g = geo.json()
             parts = [p for p in (g.get("city"), g.get("regionName"), g.get("country")) if p]
-            if parts:
-                return f" | {', '.join(parts)}"
+            return f" | {', '.join(parts)}" if parts else "", bool(g.get("hosting"))
     except httpx.HTTPError:
         pass
-    return ""
+    return "", False

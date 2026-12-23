@@ -25,8 +25,15 @@ async def _fire_umami_event(request: FastAPIRequest, link: models.TrackedLink):
 
 
 async def _send_visitor_alert(request: FastAPIRequest, link: models.TrackedLink):
-    """Send an iMessage alert when someone clicks a tracked link."""
+    """Send an iMessage alert when a person clicks a tracked link.
+
+    Clicks from data centers are link scanners (up to 180 a day in December 2026):
+    counted like any other click, but not worth a text.
+    """
     ip = get_client_ip(request)
+    location, hosting = await imessage_service.geo_lookup(ip)
+    if hosting:
+        return
 
     ua = request.headers.get("user-agent", "")
     browser = "Unknown"
@@ -42,8 +49,6 @@ async def _send_visitor_alert(request: FastAPIRequest, link: models.TrackedLink)
         browser += " (Mac)"
     elif "Windows" in ua:
         browser += " (Windows)"
-
-    location = await imessage_service.geo_lookup(ip)
 
     msg = (
         f"Portfolio link clicked: /go/{link.slug}\n"
