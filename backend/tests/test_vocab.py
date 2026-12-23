@@ -118,9 +118,8 @@ def test_llm_parse_dedupes_case_insensitively():
 
 # --- vocab builders -----------------------------------------------------------
 
-def test_prompt_and_glossary_built_from_arbitrary_vocab():
+def test_glossary_built_from_arbitrary_vocab():
     vocab = {"Zeb": ["Zebb"], "Nowhere Lake": []}
-    assert journal_vocab.whisper_prompt_from(vocab) == "Zeb, Nowhere Lake."
     glossary = journal_vocab.weave_glossary_from(vocab)
     assert "- Zeb (may be transcribed as: Zebb)" in glossary
     assert "- Nowhere Lake" in glossary

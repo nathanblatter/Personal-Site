@@ -1,50 +1,46 @@
 #!/usr/bin/env bash
-# Set up the native MLX Whisper transcription service on the Mac mini host.
-# One-time host setup (NOT part of the Docker deploy) — the journal-worker container
-# delegates transcription to this service on the M4 GPU, falling back to its own CPU
-# whisper if this is down. Re-running is safe (idempotent).
+# Install or update the journal's local transcription service on newmini.
+# Run it from the main mini; host setup, NOT part of the Docker deploy. The journal
+# worker uses this service when OpenAI is unreachable and for "Redo this entry".
+# Re-running is safe.
 set -euo pipefail
 
-# Resolve the repo from this script's location (canonical checkout is ~/dev/Personal-Site;
-# never hardcode ~/Desktop, which is iCloud-managed).
+TARGET="${1:-newmini}"
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-# Build the venv from Homebrew's versioned opt path: it survives patch upgrades, unlike a
-# pyenv build (the 2026-10-19 outage was a venv pointing at a deleted ~/.pyenv Python).
-PYTHON="${JOURNAL_MLX_PYTHON:-/opt/homebrew/opt/python@3.14/bin/python3.14}"
+LABEL=com.nathanblatter.journal-mlx
+URL=http://100.82.114.43:4310
+
+echo "==> files to $TARGET"
+ssh "$TARGET" 'mkdir -p ~/journal-mlx ~/Library/LaunchAgents'
+scp -q "$REPO/backend/app/journal_mlx_server.py" "$TARGET:journal-mlx/journal_mlx_server.py"
+scp -q "$REPO/backend/deploy/$LABEL.plist" "$TARGET:Library/LaunchAgents/$LABEL.plist"
+
+echo "==> python environment, model download and launchd service"
+ssh "$TARGET" 'bash -s' <<'REMOTE'
+set -euo pipefail
+export PATH=/opt/homebrew/bin:$PATH
+LABEL=com.nathanblatter.journal-mlx
 VENV="$HOME/journal-mlx/venv"
-PLIST_SRC="$REPO/backend/deploy/com.nathanblatter.journal-mlx.plist"
-PLIST_DST="$HOME/Library/LaunchAgents/com.nathanblatter.journal-mlx.plist"
-
-echo "==> ffmpeg (mlx_whisper decodes audio via ffmpeg)"
-command -v ffmpeg >/dev/null 2>&1 || brew install ffmpeg
-
-echo "==> python venv + mlx-whisper stack at $VENV"
-# Rebuild if the venv is missing OR its interpreter no longer runs (dangling symlink).
-if ! "$VENV/bin/python" -c 'import sys' >/dev/null 2>&1; then
-  if [ -e "$VENV" ]; then
-    echo "    existing venv is broken; moving it to $VENV.broken-$(date +%Y%m%d%H%M%S)"
-    mv "$VENV" "$VENV.broken-$(date +%Y%m%d%H%M%S)"
-  fi
-  "$PYTHON" -m venv "$VENV"
-fi
+command -v ffmpeg >/dev/null || brew install ffmpeg
+# Homebrew's versioned opt path survives patch upgrades (a venv built on a deleted
+# pyenv Python caused the 2026-10-19 outage).
+"$VENV/bin/python" -c 'import sys' 2>/dev/null || {
+  rm -rf "$VENV"
+  /opt/homebrew/opt/python@3.14/bin/python3.14 -m venv "$VENV"
+}
 "$VENV/bin/pip" install --quiet --upgrade pip
-"$VENV/bin/pip" install --quiet mlx-whisper fastapi "uvicorn[standard]" python-multipart
+"$VENV/bin/pip" install --quiet mlx-audio==0.6.13 fastapi uvicorn python-multipart
+"$VENV/bin/python" -c 'import sys; sys.path.insert(0, sys.argv[1]); import journal_mlx_server as s
+from huggingface_hub import snapshot_download; snapshot_download(s.MODEL_REPO)' "$HOME/journal-mlx"
+launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
+sleep 1
+launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/$LABEL.plist"
+REMOTE
 
-echo "==> app code → ~/journal-mlx (outside iCloud-managed ~/Desktop; running from the repo dies with EDEADLK when iCloud evicts files)"
-cp "$REPO/backend/app/journal_mlx_server.py" "$HOME/journal-mlx/journal_mlx_server.py"
-
-echo "==> launchd service"
-cp "$PLIST_SRC" "$PLIST_DST"
-launchctl unload "$PLIST_DST" 2>/dev/null || true
-launchctl load "$PLIST_DST"
-
-echo "==> waiting for health…"
-for _ in $(seq 1 15); do
-  if curl -sf http://127.0.0.1:4310/health >/dev/null; then
-    echo "OK: $(curl -s http://127.0.0.1:4310/health)"
-    exit 0
-  fi
+echo "==> waiting for health"
+for _ in $(seq 1 30); do
+  if out=$(curl -sf -m 3 "$URL/health"); then echo "OK: $out"; exit 0; fi
   sleep 1
 done
-echo "service did not become healthy; check /tmp/journal-mlx.log" >&2
+echo "service did not become healthy; check /tmp/journal-mlx.log on $TARGET" >&2
 exit 1

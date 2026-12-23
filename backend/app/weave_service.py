@@ -22,10 +22,15 @@ log = logging.getLogger("weave")
 WEAVE_PROVIDER = os.getenv("WEAVE_PROVIDER", "claude").lower()
 
 ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY", "")
-ANTHROPIC_MODEL = os.getenv("WEAVE_MODEL", "claude-sonnet-4-6")
+ANTHROPIC_MODEL = os.getenv("WEAVE_MODEL", "claude-sonnet-5-6")
+# Sonnet 5.6 always thinks first, and thinking counts against max_tokens. Callers ask
+# for the length of answer they want; this is added on top so thinking never eats it.
+THINKING_HEADROOM = 8000
 
 OLLAMA_URL = os.getenv("OLLAMA_URL", "http://host.docker.internal:11434")
 OLLAMA_MODEL = os.getenv("WEAVE_OLLAMA_MODEL", "llama3.1:8b")
+
+FAILED_WEAVE_SCORE = 999.0  # drift_score of an entry that is only the raw transcripts
 
 # PRD weave prompt + style constraints, name glossary, and a JSON output contract.
 # The glossary is filled per call (DB-backed vocab grows via the grading UI);
@@ -36,6 +41,8 @@ Rules:
 - Prefer the person's own words and phrasing over paraphrase, especially for anything opinionated, emotional, funny, or specific. Light editing for grammar and filler is fine; full rewriting is not.
 - You may reorder content for narrative flow (e.g. grouping a topic that was mentioned twice into one place) but do not invent transitions implying something happened that didn't, and do not drop hedges, uncertainty, or contradictions, since those are real content.
 - If takes are disjoint (different topics, no natural order), use simple time-of-day framing rather than forcing a false narrative thread between them.
+- The transcripts come from speech recognition, sometimes of a windy or noisy recording, so they contain misheard words. Never invent a detail to make a garbled phrase make sense. If the context makes the intended word obvious, use it. Otherwise write [unclear] in its place, and add a "content" flag quoting the garbled phrase.
+- A take may come with two versions, transcribed independently from the same recording. They are the same speech, so never tell it twice. Where they agree, trust the words. Where they differ, use whichever fits the context; if neither clearly does, write [unclear] and flag it.
 - Do not summarize. Every concrete detail, name, and claim in the raw transcripts should appear in the output.
 
 Style:
@@ -70,12 +77,29 @@ def _strip_dashes(text: str) -> str:
     return text
 
 
-def _build_input(raw_texts: list[str]) -> str:
-    """Concatenate the day's raw transcripts in sequence order for the prompt."""
+def _build_input(takes: list[list[str]]) -> str:
+    """The day's takes in order; a take with two transcripts shows both versions."""
     parts = []
-    for i, text in enumerate(raw_texts, 1):
-        parts.append(f"--- Take {i} ---\n{text.strip()}")
+    for i, versions in enumerate(takes, 1):
+        if len(versions) == 1:
+            parts.append(f"--- Take {i} ---\n{versions[0].strip()}")
+        else:
+            parts += [f"--- Take {i}, version {v} ---\n{text.strip()}"
+                      for v, text in zip("ABCDEF", versions)]
     return "\n\n".join(parts)
+
+
+class IncompleteAnswer(RuntimeError):
+    """The model stopped early (length limit or refusal); its text is not usable."""
+
+
+def _raw_fallback(raw_texts: list[str], note: str) -> dict:
+    """The raw transcripts as the entry, so a memory is never lost to a failed weave."""
+    return {
+        "narrative": _strip_dashes("\n\n".join(t.strip() for t in raw_texts)),
+        "drift_flags": [{"category": "content", "note": note, "raw_span": ""}],
+        "drift_score": FAILED_WEAVE_SCORE,
+    }
 
 
 def _parse_response(text: str, raw_texts: list[str]) -> dict:
@@ -93,11 +117,7 @@ def _parse_response(text: str, raw_texts: list[str]) -> dict:
             raise ValueError("empty narrative")
     except Exception as exc:
         log.warning("weave parse failed (%s); falling back to raw concatenation", exc)
-        return {
-            "narrative": _strip_dashes("\n\n".join(t.strip() for t in raw_texts)),
-            "drift_flags": [{"category": "content", "note": "weave failed to parse, showing raw", "raw_span": ""}],
-            "drift_score": 999.0,
-        }
+        return _raw_fallback(raw_texts, "weave failed to parse, showing raw")
     content_flags = [f for f in flags if (f or {}).get("category") == "content"]
     return {
         "narrative": _strip_dashes(narrative),
@@ -109,7 +129,7 @@ def _parse_response(text: str, raw_texts: list[str]) -> dict:
 async def _claude(system: str, user: str, max_tokens: int, want_json: bool) -> str:
     if not ANTHROPIC_API_KEY:
         raise RuntimeError("ANTHROPIC_API_KEY not set")
-    async with httpx.AsyncClient(timeout=120.0) as client:
+    async with httpx.AsyncClient(timeout=600.0) as client:
         resp = await client.post(
             "https://api.anthropic.com/v1/messages",
             headers={
@@ -119,13 +139,15 @@ async def _claude(system: str, user: str, max_tokens: int, want_json: bool) -> s
             },
             json={
                 "model": ANTHROPIC_MODEL,
-                "max_tokens": max_tokens,
+                "max_tokens": max_tokens + THINKING_HEADROOM,
                 "system": system,
                 "messages": [{"role": "user", "content": user}],
             },
         )
         resp.raise_for_status()
         data = resp.json()
+        if data.get("stop_reason") in ("max_tokens", "refusal"):
+            raise IncompleteAnswer(f"{ANTHROPIC_MODEL} stopped early: {data['stop_reason']}")
         return "".join(block.get("text", "") for block in data.get("content", []))
 
 
@@ -153,14 +175,22 @@ async def call_llm(system: str, user: str, max_tokens: int = 4096, want_json: bo
     return await _claude(system, user, max_tokens, want_json)
 
 
-async def weave_day(raw_texts: list[str], glossary: Optional[str] = None) -> dict:
-    """Weave a day's raw transcripts. Returns {narrative, drift_flags, drift_score}.
+async def weave_day(takes: list[str | list[str]], glossary: Optional[str] = None) -> dict:
+    """Weave a day's takes. Returns {narrative, drift_flags, drift_score}. A take is its
+    transcript, or a list of independent transcripts of the same recording (a redo).
     `glossary` overrides the static name glossary (the worker passes the DB-backed
     vocab so names accepted in the grading UI apply the same night)."""
-    raw_texts = [t for t in raw_texts if t and t.strip()]
-    if not raw_texts:
+    versions = [[t for t in ([take] if isinstance(take, str) else take) if t and t.strip()]
+                for take in takes]
+    versions = [v for v in versions if v]
+    if not versions:
         return {"narrative": "", "drift_flags": [], "drift_score": 0.0}
 
+    raw_texts = [v[0] for v in versions]
     prompt = _WEAVE_PROMPT_TEMPLATE.format(glossary=glossary) if glossary else WEAVE_PROMPT
-    text = await call_llm(prompt, _build_input(raw_texts))
+    try:
+        text = await call_llm(prompt, _build_input(versions), max_tokens=24000)
+    except IncompleteAnswer as exc:
+        log.warning("weave incomplete (%s); falling back to raw concatenation", exc)
+        return _raw_fallback(raw_texts, "weave stopped early, showing raw")
     return _parse_response(text, raw_texts)

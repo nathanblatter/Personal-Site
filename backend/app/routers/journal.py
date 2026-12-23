@@ -31,7 +31,7 @@ import redis.asyncio as aioredis
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 
-from app import vocab_service
+from app import journal_versions, vocab_service
 from app.auth import require_auth
 from app.routers.storage import get_s3_client, ensure_bucket, MINIO_BUCKET
 
@@ -91,7 +91,7 @@ _CREATE_TRANSCRIPTS = """
 CREATE TABLE IF NOT EXISTS transcripts (
     id            UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     recording_id  UUID NOT NULL UNIQUE REFERENCES recordings(id) ON DELETE CASCADE,
-    raw_text      TEXT,               -- untouched Whisper output, permanent
+    raw_text      TEXT,               -- untouched transcriber output; a redo moves it to entry_versions
     created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 """
@@ -195,6 +195,7 @@ async def init_journal_db() -> None:
         await c.execute(vocab_service.CREATE_VOCAB_TERMS)
         await c.execute(vocab_service.CREATE_VOCAB_CANDIDATES)
         await c.execute("ALTER TABLE transcripts ADD COLUMN IF NOT EXISTS vocab_scanned_at TIMESTAMPTZ")
+        await journal_versions.ensure_schema(c)
         await vocab_service.ensure_seed(c)
         await vocab_service.seed_audit(c)
         await c.execute(_CREATE_UPDATED_AT_FN)
@@ -467,6 +468,49 @@ async def submit_day(token: str):
     return JSONResponse({"submitted": True, "date": entry_date.isoformat()}, headers=_NO_STORE)
 
 
+# A worker that died mid-redo must not leave the button locked for good.
+REDO_STALE = timedelta(minutes=30)
+
+
+@router.post("/journal/{token}/redo", include_in_schema=False)
+async def redo_day(token: str):
+    """Transcribe and write a processed day again; the current text is kept."""
+    entry_date = _resolve_date_or_404(token)
+    async with _pool().acquire() as conn:
+        # One statement, so a double tap queues (and pays for) a single redo.
+        entry_id = await conn.fetchval(
+            "UPDATE entries SET redo_state = 'running', redo_requested_at = NOW() "
+            "WHERE entry_date = $1 AND status IN ('processed', 'reviewed') "
+            "AND (redo_state IS DISTINCT FROM 'running' OR redo_requested_at < NOW() - $2::interval) "
+            "RETURNING id",
+            entry_date, REDO_STALE,
+        )
+        if entry_id is None:
+            raise HTTPException(status_code=409, detail="not finished yet, or already being redone")
+        try:
+            await (await _get_redis()).xadd(
+                SUBMIT_STREAM, {"entry_id": str(entry_id), "date": entry_date.isoformat(), "mode": "redo"})
+        except Exception:
+            await conn.execute("UPDATE entries SET redo_state = 'failed' WHERE id = $1", entry_id)
+            raise
+    return JSONResponse({"redo": "running"}, headers=_NO_STORE)
+
+
+@router.post("/journal/{token}/switch-version", include_in_schema=False)
+async def switch_version(token: str):
+    """Swap the entry with its previous version; doing it again swaps back."""
+    entry_date = _resolve_date_or_404(token)
+    async with _pool().acquire() as conn:
+        entry = await conn.fetchrow("SELECT id, redo_state FROM entries WHERE entry_date = $1", entry_date)
+        if entry is None:
+            raise HTTPException(status_code=404, detail="no such day")
+        if entry["redo_state"] == "running":
+            raise HTTPException(status_code=409, detail="a redo is running")
+        if not await journal_versions.swap_with_latest(conn, entry["id"]):
+            raise HTTPException(status_code=404, detail="no earlier version")
+    return JSONResponse({"switched": True}, headers=_NO_STORE)
+
+
 @router.post("/journal/builder-link", include_in_schema=False)
 async def builder_link(_: None = Depends(require_auth)):
     """Text a magic link to the standalone EOY journal-builder app. Authed (admin),
@@ -619,10 +663,12 @@ async def journal_page(token: str):
                             status_code=400, headers=_NO_STORE)
     async with _pool().acquire() as conn:
         entry = await _ensure_entry(conn, signed_date)
+        has_previous = await conn.fetchval(
+            "SELECT EXISTS (SELECT 1 FROM entry_versions WHERE entry_id = $1)", entry["id"])
     pretty = signed_date.strftime("%A, %B ") + str(signed_date.day)
     nav = _day_nav(signed_date)
     if entry["submitted_at"] is not None:
-        return HTMLResponse(_read_only_page(pretty, entry, nav), headers=_NO_STORE)
+        return HTMLResponse(_read_only_page(pretty, entry, nav, token, has_previous), headers=_NO_STORE)
     return HTMLResponse(_recording_page(token, signed_date, pretty, nav), headers=_NO_STORE)
 
 
@@ -813,6 +859,9 @@ _BASE_CSS = """
   .glyph{font-size:48px;text-align:center}
   .narrative{white-space:pre-wrap;line-height:1.6;background:#18181b;border:1px solid #27272a;
     border-radius:12px;padding:16px;margin-top:16px}
+  .redo{margin-top:20px}
+  .ghost{background:#27272a;color:#f5f5f7;width:100%;font-size:15px;margin-bottom:10px}
+  .ghost:disabled{color:#71717a;cursor:default}
 """
 
 
@@ -843,10 +892,33 @@ def _shell(heading: str, message: str, ok: bool) -> str:
 <p class="sub" style="text-align:center">{message}</p></body></html>"""
 
 
-def _read_only_page(pretty: str, entry, nav: str = "") -> str:
+def _redo_controls(token: str, redo_state: Optional[str], has_previous: bool) -> str:
+    if redo_state == "running":
+        return ('<p class="muted">Listening to the recording again. This takes a few minutes; '
+                'the page updates itself.</p><script>setTimeout(() => location.reload(), 15000);</script>')
+    failed = '<p class="muted">The redo did not work, so nothing changed. Try again in a bit.</p>'
+    previous = '<button class="ghost" data-act="switch-version">Switch to the other version</button>'
+    return f"""<div class="redo">{failed if redo_state == "failed" else ""}
+<button class="ghost" data-act="redo">Redo this entry</button>
+{previous if has_previous else ""}<p id="redomsg" class="muted"></p></div>
+<script>
+const base = "/journal/" + encodeURIComponent({json.dumps(token)});
+document.querySelectorAll('[data-act]').forEach(b => b.onclick = async () => {{
+  document.querySelectorAll('[data-act]').forEach(x => x.disabled = true);
+  let ok = false;
+  try {{ ok = (await fetch(base + '/' + b.dataset.act, {{ method: 'POST' }})).ok; }} catch (e) {{}}
+  if (ok) {{ location.reload(); return; }}
+  document.getElementById('redomsg').textContent = 'That did not go through. Reload and try again.';
+}});
+</script>"""
+
+
+def _read_only_page(pretty: str, entry, nav: str = "", token: str = "", has_previous: bool = False) -> str:
     status = entry["status"]
     if entry["narrative"]:
         body = f'<div class="narrative">{_esc(entry["narrative"])}</div>'
+        if status in ("processed", "reviewed"):
+            body += _redo_controls(token, entry["redo_state"], has_previous)
     elif status == "submitted":
         body = '<p class="muted">Submitted. Transcribing and weaving your entry, check back soon.</p>'
     else:
@@ -1007,7 +1079,11 @@ document.addEventListener('visibilitychange', () => {{
 }});
 
 async function startRec() {{
-  const stream = await navigator.mediaDevices.getUserMedia({{ audio: true }});
+  const stream = await navigator.mediaDevices.getUserMedia({{ audio: {{
+    // The browser's call-style cleanup mutes whatever it takes for noise. In wind it cut
+    // whole words to silence (Dec 23 entry), and the transcriber guessed at the gaps.
+    echoCancellation: false, noiseSuppression: false, autoGainControl: true,
+  }} }});
   mediaRecorder = new MediaRecorder(stream);
   chunks = []; startedAt = Date.now(); liveMs = 0; liveSince = Date.now(); interruptReason = ''; stickyMsg = '';
   const track = stream.getAudioTracks()[0];
