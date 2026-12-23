@@ -66,11 +66,11 @@ services:
       WEAVE_PROVIDER: claude
       TZ: America/Denver
       HF_HOME: /models
-      # Delegate transcription to the native MLX Whisper service on the mini host
-      # (M4 GPU, ~12-16x realtime). Docker can't reach the Mac GPU, so this is how the
-      # worker gets it. Falls back to local CPU whisper if the host service is down.
+      # OpenAI transcribes (OPENAI_API_KEY in .env.prod). This is the backup and the
+      # second listener for "Redo this entry": a local model on newmini's GPU, over
+      # Tailscale. With both down, the worker uses Whisper on its own CPU.
       # Host setup: backend/deploy/install-journal-mlx.sh
-      MLX_TRANSCRIBE_URL: http://host.docker.internal:4310/transcribe
+      MLX_TRANSCRIBE_URL: http://100.82.114.43:4310/transcribe
     volumes:
       - whisper_models:/models
     restart: unless-stopped

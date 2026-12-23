@@ -1,41 +1,35 @@
-"""Native MLX Whisper transcription server (runs on the Mac mini HOST, not Docker).
+"""Local speech-to-text server for the voice journal (runs natively on newmini, not Docker).
 
-The journal worker runs in Docker, whose Linux VM cannot reach the Mac's GPU/ANE,
-so faster-whisper there is stuck on CPU (~1x realtime). This standalone service runs
-NATIVELY in a host venv (~/journal-mlx/venv) and uses mlx-whisper on the M4 GPU
-(~12-16x realtime, and at least as accurate — it got "Lake Tulloch"/"Sand Harbor"
-right where the CPU baseline erred). The Dockerized worker POSTs audio here via
-host.docker.internal and falls back to its own CPU whisper if this service is down.
+OpenAI does the everyday transcription (app/journal_worker.py). This service is the
+backup when OpenAI cannot be reached, and the second listener for "Redo this entry",
+where two independent transcripts show the weave which words are certain.
 
-Run:  ~/journal-mlx/venv/bin/python -m app.journal_mlx_server
-      (kept alive by the com.nathanblatter.journal-mlx launchd service)
+It needs the Apple GPU, which containers cannot reach, so it runs from a host venv
+(~/journal-mlx/venv) under launchd. The model is loaded per request and released
+straight after: kept resident, the old Whisper version sat on 5.8 GB between entries.
 
-Deliberately dependency-free beyond mlx-whisper + fastapi: it imports nothing from
-the `app` package (no torch/asyncpg/etc.), so the host venv stays tiny. Vocab bias is
-the worker's concern — it passes the `prompt` per request; this stays a dumb transcriber.
+Install or update:  backend/deploy/install-journal-mlx.sh   (run on the main mini)
 
-Validated decode config (see flightdeck journal benchmark 2026-07-11):
-  condition_on_previous_text=False  -- REQUIRED. Keeps the initial_prompt vocab bias
-  but eliminates a catastrophic repetition-loop hallucination (hit 1 of 7 real
-  entries out of the box) and runs ~2.5x faster (no growing decode context).
+Deliberately imports nothing from the `app` package, so the host venv stays small.
 """
 
+import gc
 import logging
 import os
+import subprocess
 import tempfile
+import threading
+import time
 
-import mlx_whisper
-from fastapi import FastAPI, File, Form, UploadFile
-from fastapi.responses import JSONResponse
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("journal_mlx")
 
-# Best-quality Apple-Silicon Whisper. large-v3 (NOT turbo/distil) for max accuracy;
-# the box is idle for one nightly entry so we spend the quality budget.
-MODEL_REPO = os.getenv("MLX_WHISPER_MODEL", "mlx-community/whisper-large-v3-mlx")
+MODEL_REPO = os.getenv("MLX_STT_MODEL", "mlx-community/Qwen3-ASR-1.7B-8bit")
 
-app = FastAPI(title="journal-mlx-whisper")
+app = FastAPI(title="journal-mlx")
+_one_at_a_time = threading.Lock()  # two loaded models would not fit comfortably
 
 
 @app.get("/health")
@@ -43,35 +37,51 @@ def health() -> dict:
     return {"ok": True, "model": MODEL_REPO}
 
 
+def _names(prompt: str | None) -> list[str]:
+    """The worker sends the vocabulary as "Jaxon, Kammi, Lake Tulloch."."""
+    return [n.strip() for n in (prompt or "").rstrip(". ").split(",") if n.strip()]
+
+
+def _run_model(wav_path: str, names: list[str]) -> str:
+    import mlx.core as mx
+    from mlx_audio.stt.utils import load_model
+
+    model = load_model(MODEL_REPO)
+    try:
+        return model.generate(wav_path, language="English", hotwords=names or None).text.strip()
+    finally:
+        del model
+        gc.collect()
+        mx.clear_cache()
+
+
 @app.post("/transcribe")
-async def transcribe(
-    file: UploadFile = File(...),
-    prompt: str | None = Form(default=None),
-) -> JSONResponse:
-    """Transcribe one audio file on the GPU. `prompt` biases recurring proper nouns
-    (the worker passes journal_vocab.whisper_prompt()). Returns {"text": ...}."""
+def transcribe(file: UploadFile = File(...), prompt: str | None = Form(default=None)) -> dict:
+    """Transcribe one audio file. `prompt` is the comma-separated name list."""
     suffix = os.path.splitext(file.filename or "")[1] or ".webm"
-    data = await file.read()
-    with tempfile.NamedTemporaryFile(suffix=suffix, delete=True) as f:
-        f.write(data)
-        f.flush()
-        result = mlx_whisper.transcribe(
-            f.name,
-            path_or_hf_repo=MODEL_REPO,
-            condition_on_previous_text=False,  # REQUIRED — see module docstring
-            initial_prompt=prompt or None,
+    with tempfile.TemporaryDirectory() as tmp:
+        src, wav = os.path.join(tmp, f"in{suffix}"), os.path.join(tmp, "audio.wav")
+        with open(src, "wb") as f:
+            f.write(file.file.read())
+        decoded = subprocess.run(
+            ["ffmpeg", "-v", "error", "-y", "-i", src, "-ac", "1", "-ar", "16000", wav],
+            capture_output=True, text=True,
         )
-    text = (result.get("text") or "").strip()
-    log.info("transcribed %s (%d bytes -> %d chars)", file.filename, len(data), len(text))
-    return JSONResponse({"text": text})
+        if decoded.returncode != 0:
+            raise HTTPException(status_code=422, detail="could not decode the audio")
+        started = time.monotonic()
+        with _one_at_a_time:
+            text = _run_model(wav, _names(prompt))
+    log.info("transcribed %d chars in %.0f s", len(text), time.monotonic() - started)
+    return {"text": text, "model": MODEL_REPO}
 
 
 def main() -> None:
     import uvicorn
 
-    host = os.getenv("MLX_HOST", "0.0.0.0")  # 0.0.0.0 so host.docker.internal reaches it
+    host = os.getenv("MLX_HOST", "127.0.0.1")
     port = int(os.getenv("MLX_PORT", "4310"))
-    log.info("starting journal-mlx-whisper on %s:%d (model %s)", host, port, MODEL_REPO)
+    log.info("starting journal-mlx on %s:%d (model %s)", host, port, MODEL_REPO)
     uvicorn.run(app, host=host, port=port, log_level="info")
 
 

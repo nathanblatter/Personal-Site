@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!--
-  Native MLX Whisper transcription service for the journal worker.
-  Runs on the Mac mini HOST (not Docker) so it can use the M4 GPU. The Dockerized
-  journal-worker POSTs audio to http://host.docker.internal:4310/transcribe.
+  Local transcription service for the journal worker: the backup for OpenAI and the
+  second listener for a redo. Runs natively on newmini so it can use the GPU; the
+  journal-worker container on the main mini reaches it over Tailscale.
 
   Install:  backend/deploy/install-journal-mlx.sh
   Logs:     /tmp/journal-mlx.log
@@ -29,14 +29,13 @@
 
     <key>EnvironmentVariables</key>
     <dict>
-        <!-- /opt/homebrew/bin is required: mlx_whisper shells out to `ffmpeg` to decode audio. -->
+        <!-- /opt/homebrew/bin is required: the server runs `ffmpeg` to decode audio. -->
         <key>PATH</key>
         <string>/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
-        <!-- Loopback only: the LAN is a shared building segment. Docker Desktop's
-             host.docker.internal reaches loopback-bound host services, so the
-             journal-worker container is unaffected. -->
+        <!-- newmini's Tailscale address only: the LAN is a shared building network. If
+             Tailscale is not up yet at boot the bind fails and KeepAlive retries. -->
         <key>MLX_HOST</key>
-        <string>127.0.0.1</string>
+        <string>100.82.114.43</string>
         <key>MLX_PORT</key>
         <string>4310</string>
     </dict>
