@@ -22,7 +22,6 @@ from sqlalchemy import select
 from app.auth import assert_secure_secrets, require_auth
 
 from app.routers import projects, skills, experience, about, contact, auth, blog, internships, storage, github, analytics, links, seo, kpi, claude_usage, home, about_page, contact_page, status, solar, testimonial_requests, rss, resume, bookings, bio, crm, bug_report, newsletter, site_content, health, search, journal, services, privacy, terms, quick_update, personal_photos, food, spiritual, timelock
-from app.routers.claude_usage import _do_snapshot as _claude_snapshot
 from app.cache import cache as _cache
 from app.database import AsyncSessionLocal
 from app import models
@@ -145,10 +144,6 @@ async def _supervised(name: str, coro_fn, interval: int, max_retries: int = 3):
         await asyncio.sleep(interval)
 
 
-async def _periodic_claude_snapshot():
-    return f"{await _claude_snapshot()} days upserted"
-
-
 async def _periodic_github_kpi():
     daily = await kpi.scrape_github_kpi()
     return f"{len(daily)} days updated"
@@ -206,7 +201,6 @@ async def lifespan(app: FastAPI):
     await journal.init_journal_db()
     _tasks = [
         asyncio.create_task(github.warmup()),
-        asyncio.create_task(_supervised("claude_snapshot", _periodic_claude_snapshot, 86400)),
         asyncio.create_task(_supervised("github_kpi", _periodic_github_kpi, 21600)),
         asyncio.create_task(_supervised("booking_cleanup", _periodic_booking_cleanup, 3600)),
         asyncio.create_task(_supervised("booking_reminders", _periodic_booking_reminders, 600)),

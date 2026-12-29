@@ -1,41 +1,38 @@
-import asyncio
-import json
+"""Claude usage section on /about.
+
+The api never reads a transcript. A job on the host (app/claude_usage_scan.py
+run as a script, portfolio-site-115) scans the transcript folders and POSTs
+counts here; that payload is stored whole in claude_usage_scan and its days
+are also written to claude_usage_days / claude_usage_breakdown_days, which is
+the history that outlives the transcripts. GET /usage builds the public answer
+from the stored scan plus that history.
+"""
 import os
 import re
 from datetime import datetime, timedelta, timezone
+from typing import Optional
 from zoneinfo import ZoneInfo
-from pathlib import Path
-from fastapi import APIRouter, Depends
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from app.database import AsyncSessionLocal
 from app.cache import cache
 from app import models
-from app.auth import require_auth
+from app.claude_usage_scan import (  # noqa: F401  (_project_key is part of this module's contract)
+    SCAN_VERSION,
+    _project_key,
+    empty_scan,
+    payload_to_scan,
+)
+from app.routers.kpi import _verify_health_ingest_key
 
 router = APIRouter(prefix="/claude", tags=["claude"])
 
-# Comma-separated list of data dirs (falls back to single CLAUDE_DATA_DIR for compat)
-_dirs_env = os.getenv("CLAUDE_DATA_DIRS") or os.getenv("CLAUDE_DATA_DIR", "/claude_data")
-CLAUDE_DATA_DIRS = [Path(p.strip()) for p in _dirs_env.split(",") if p.strip()]
-
 CACHE_TTL = 3600  # 1 hour
 LOCAL_TZ = ZoneInfo(os.getenv("TZ", "America/Denver"))
-
-PRICING = {
-    "claude-fable": {"input": 30.00, "output": 150.00, "cache_create": 37.50, "cache_read": 3.00},
-    "claude-opus":   {"input": 15.00, "output": 75.00, "cache_create": 18.75, "cache_read": 1.50},
-    "claude-sonnet": {"input":  3.00, "output": 15.00, "cache_create":  3.75, "cache_read": 0.30},
-    "claude-haiku":  {"input":  0.80, "output":  4.00, "cache_create":  1.00, "cache_read": 0.08},
-}
-
-
-def _get_pricing(model: str) -> dict | None:
-    for prefix, rates in PRICING.items():
-        if model.startswith(prefix):
-            return rates
-    return None
 
 
 # The one place to rename or hide a project in the public usage section on
@@ -48,46 +45,10 @@ PROJECT_LABELS: dict[str, str | None] = {
     "services-flightdeck": "flightdeck",
 }
 
-_SKIP_PARTS = {"", "Users", "home", "Desktop", "Documents", "Projects", "code", "dev", "workspace"}
-_HOME_USER_RE = re.compile(r"^-(?:Users|home)-([^-]+)")
 # Labels the old per-file rule wrote into claude_usage_breakdown_days for
 # transcripts of subagents and workflows. Those rows cannot be traced back to
 # the project that spawned them, so they are left out of the project list.
 _LEGACY_JUNK_RE = re.compile(r"^(subagents|workflows|wf_.*)$")
-
-
-def _project_dir(jsonl_path: Path, data_dir: Path) -> str:
-    """The project directory a transcript belongs to: the first directory
-    under the data dir. Subagent and workflow transcripts sit deeper
-    (<project>/<session>/subagents/...) and belong to that same project."""
-    try:
-        rel = jsonl_path.relative_to(data_dir).parts
-    except ValueError:
-        rel = ()
-    return rel[0] if len(rel) > 1 else jsonl_path.parent.name
-
-
-def _project_key(dir_name: str) -> str:
-    """Stable label for a project directory such as `-Users-me-dev-My-App`.
-
-    Claude Code writes the working directory with every separator turned into
-    `-`, so the path cannot be recovered exactly; the label is the last two
-    words that are not path furniture. This is also the name stored in
-    claude_usage_breakdown_days, so it must not change for a directory that
-    already has history. `--` marks a hidden directory (`/.claude/worktrees/…`):
-    everything from there on is dropped so a worktree counts as its project.
-    """
-    head = dir_name.split("--", 1)[0] or dir_name
-    meaningful = [p for p in head.split("-") if p and p not in _SKIP_PARTS]
-    if not meaningful:
-        return dir_name
-    return "-".join(meaningful[-2:]) if len(meaningful) >= 2 else meaningful[-1]
-
-
-def _home_user(dir_name: str) -> str | None:
-    """The account name in a project directory name (`-Users-<name>-...`)."""
-    m = _HOME_USER_RE.match(dir_name)
-    return m.group(1) if m else None
 
 
 def _display_name(key: str, home_users: frozenset[str] | set[str] = frozenset()) -> str | None:
@@ -136,112 +97,6 @@ def _week_key(day_str: str) -> str:
     """ISO year-week bucket for a YYYY-MM-DD date string, e.g. '2026-W31'."""
     iso = datetime.fromisoformat(day_str).isocalendar()
     return f"{iso[0]}-W{iso[1]:02d}"
-
-
-def _scan_jsonl() -> dict:
-    """Scan JSONL files and return raw aggregations (no DB, no cache)."""
-    days: dict[str, dict] = {}
-    models_agg: dict[str, dict] = {}
-    projects: dict[str, dict] = {}
-    home_users: set[str] = set()
-
-    for data_dir in CLAUDE_DATA_DIRS:
-        if not data_dir.exists():
-            continue
-        for jsonl_file in data_dir.rglob("*.jsonl"):
-            if "memory" in jsonl_file.parts:
-                continue
-
-            project_dir = _project_dir(jsonl_file, data_dir)
-            project = _project_key(project_dir)
-            user = _home_user(project_dir)
-            if user:
-                home_users.add(user)
-
-            try:
-                with open(jsonl_file, encoding="utf-8", errors="ignore") as f:
-                    for line in f:
-                        line = line.strip()
-                        if not line:
-                            continue
-                        try:
-                            msg = json.loads(line)
-                        except json.JSONDecodeError:
-                            continue
-
-                        if msg.get("type") != "assistant":
-                            continue
-
-                        message = msg.get("message", {})
-                        usage = message.get("usage")
-                        if not usage or not usage.get("output_tokens"):
-                            continue
-
-                        model = message.get("model", "unknown")
-                        session_id = msg.get("sessionId", "")
-                        ts = msg.get("timestamp", "")
-
-                        try:
-                            dt = datetime.fromisoformat(ts.replace("Z", "+00:00"))
-                            day_str = dt.astimezone(LOCAL_TZ).date().isoformat()
-                        except (ValueError, AttributeError):
-                            continue
-
-                        input_t = usage.get("input_tokens", 0) or 0
-                        output_t = usage.get("output_tokens", 0) or 0
-                        cache_create_t = usage.get("cache_creation_input_tokens", 0) or 0
-                        cache_read_t = usage.get("cache_read_input_tokens", 0) or 0
-                        total_tokens = input_t + output_t + cache_create_t + cache_read_t
-
-                        rates = _get_pricing(model)
-                        cost_cents = 0.0
-                        if rates:
-                            cost_cents = (
-                                input_t * rates["input"] / 1_000_000
-                                + output_t * rates["output"] / 1_000_000
-                                + cache_create_t * rates["cache_create"] / 1_000_000
-                                + cache_read_t * rates["cache_read"] / 1_000_000
-                            ) * 100
-
-                        if day_str not in days:
-                            days[day_str] = {"tokens": 0, "cost_cents": 0.0, "sessions": set()}
-                        days[day_str]["tokens"] += total_tokens
-                        days[day_str]["cost_cents"] += cost_cents
-                        if session_id:
-                            days[day_str]["sessions"].add(session_id)
-
-                        if model not in models_agg:
-                            models_agg[model] = {"tokens": 0, "cost_cents": 0.0, "sessions": set(), "last_active": None, "days": {}}
-                        models_agg[model]["tokens"] += total_tokens
-                        models_agg[model]["cost_cents"] += cost_cents
-                        if session_id:
-                            models_agg[model]["sessions"].add(session_id)
-                        if models_agg[model]["last_active"] is None or day_str > models_agg[model]["last_active"]:
-                            models_agg[model]["last_active"] = day_str
-                        m_day = models_agg[model]["days"].setdefault(day_str, {"tokens": 0, "cost_cents": 0.0, "sessions": set()})
-                        m_day["tokens"] += total_tokens
-                        m_day["cost_cents"] += cost_cents
-                        if session_id:
-                            m_day["sessions"].add(session_id)
-
-                        if project not in projects:
-                            projects[project] = {"tokens": 0, "cost_cents": 0.0, "sessions": set(), "days": {}}
-                        projects[project]["tokens"] += total_tokens
-                        projects[project]["cost_cents"] += cost_cents
-                        if session_id:
-                            projects[project]["sessions"].add(session_id)
-                        p_days = projects[project]["days"]
-                        if day_str not in p_days:
-                            p_days[day_str] = {"tokens": 0, "cost_cents": 0.0, "sessions": set()}
-                        p_days[day_str]["tokens"] += total_tokens
-                        p_days[day_str]["cost_cents"] += cost_cents
-                        if session_id:
-                            p_days[day_str]["sessions"].add(session_id)
-
-            except (OSError, PermissionError):
-                continue
-
-    return {"days": days, "models": models_agg, "projects": projects, "home_users": home_users}
 
 
 def _sess_count(v: dict) -> int:
@@ -416,23 +271,20 @@ def _build_result(
     }
 
 
-async def _do_snapshot() -> int:
-    """Read JSONL data and upsert all days into DB. Returns number of days upserted."""
-    scan = await asyncio.to_thread(_scan_jsonl)
-    days = scan["days"]
-    if not days:
-        return 0
+def _snapshot_rows(scan: dict, now_iso: str) -> tuple[list[dict], list[dict]]:
+    """Rows for claude_usage_days and claude_usage_breakdown_days from a scan."""
+    def count(sessions) -> int:
+        return len(sessions) if isinstance(sessions, set) else sessions
 
-    now_iso = datetime.now(timezone.utc).isoformat()
-    rows = [
+    day_rows = [
         {
             "date": d,
             "tokens": v["tokens"],
             "cost_cents": round(v["cost_cents"]),
-            "sessions": len(v["sessions"]) if isinstance(v["sessions"], set) else v["sessions"],
+            "sessions": count(v["sessions"]),
             "snapshotted_at": now_iso,
         }
-        for d, v in days.items()
+        for d, v in scan["days"].items()
     ]
 
     # Per-project / per-model daily breakdowns (personal-site-57): summary
@@ -448,70 +300,25 @@ async def _do_snapshot() -> int:
                     "name": name,
                     "tokens": dv["tokens"],
                     "cost_cents": round(dv["cost_cents"]),
-                    "sessions": len(dv["sessions"]) if isinstance(dv["sessions"], set) else dv["sessions"],
+                    "sessions": count(dv["sessions"]),
                     "snapshotted_at": now_iso,
                 })
-
-    async with AsyncSessionLocal() as session:
-        stmt = pg_insert(models.ClaudeUsageDay).values(rows)
-        stmt = stmt.on_conflict_do_update(
-            index_elements=["date"],
-            set_={
-                "tokens": stmt.excluded.tokens,
-                "cost_cents": stmt.excluded.cost_cents,
-                "sessions": stmt.excluded.sessions,
-                "snapshotted_at": stmt.excluded.snapshotted_at,
-            },
-        )
-        await session.execute(stmt)
-        if breakdown_rows:
-            bstmt = pg_insert(models.ClaudeUsageBreakdownDay).values(breakdown_rows)
-            bstmt = bstmt.on_conflict_do_update(
-                index_elements=["date", "kind", "name"],
-                set_={
-                    "tokens": bstmt.excluded.tokens,
-                    "cost_cents": bstmt.excluded.cost_cents,
-                    "sessions": bstmt.excluded.sessions,
-                    "snapshotted_at": bstmt.excluded.snapshotted_at,
-                },
-            )
-            await session.execute(bstmt)
-        await session.commit()
-
-    # Bust cache so next GET reflects merged data
-    await cache.delete("claude:usage")
-    return len(rows)
+    return day_rows, breakdown_rows
 
 
-@router.get("/usage")
-async def claude_usage():
-    cached = await cache.get("claude:usage")
-    if cached is not None:
-        return cached
+def _merge_history(scan: dict, day_rows, breakdown_rows) -> tuple[dict, dict, dict]:
+    """Add the days the database remembers and the scan no longer covers.
 
-    # Scan live JSONL files
-    scan = await asyncio.to_thread(_scan_jsonl)
-    jsonl_days = scan["days"]           # date -> {tokens, cost_cents, sessions: set}
+    `day_rows` are all ClaudeUsageDay rows; `breakdown_rows` the
+    ClaudeUsageBreakdownDay rows for dates missing from the scan. Returns
+    (days, models, projects) ready for `_build_result`; the scan's own model
+    and project dicts are updated in place.
+    """
     models_agg = scan["models"]
     projects = scan["projects"]
 
-    # Pull DB-persisted days that aren't covered by current JSONL
-    async with AsyncSessionLocal() as session:
-        result = await session.execute(select(models.ClaudeUsageDay))
-        db_rows = result.scalars().all()
-
-        restored_dates = [row.date for row in db_rows if row.date not in jsonl_days]
-        breakdown_rows = []
-        if restored_dates:
-            bres = await session.execute(
-                select(models.ClaudeUsageBreakdownDay).where(
-                    models.ClaudeUsageBreakdownDay.date.in_(restored_dates)
-                )
-            )
-            breakdown_rows = bres.scalars().all()
-
-    merged_days = dict(jsonl_days)  # start with live data
-    for row in db_rows:
+    merged_days = dict(scan["days"])  # start with live data
+    for row in day_rows:
         if row.date not in merged_days:
             # Historical day no longer in JSONL — restore from DB
             merged_days[row.date] = {
@@ -543,13 +350,165 @@ async def claude_usage():
             pd["tokens"] += r.tokens
             pd["cost_cents"] += r.cost_cents
 
-    result_data = _build_result(merged_days, models_agg, projects, scan["home_users"])
+    return merged_days, models_agg, projects
+
+
+def _home_users_in_history(labels: set[str]) -> set[str]:
+    """Account names, worked out from saved project labels alone.
+
+    Used only while no scan has ever been stored (between the deploy that took
+    the transcripts away from this container and the host job's first push):
+    the history tables do not record which labels are account names. A session
+    started in the home directory is saved under the bare account name, and a
+    project one level below it as `<account>-<project>`, so a label that
+    prefixes another one that way is taken to be an account."""
+    return {a for a in labels if any(b.startswith(f"{a}-") for b in labels)}
+
+
+@router.get("/usage")
+async def claude_usage():
+    cached = await cache.get("claude:usage")
+    if cached is not None:
+        return cached
+
+    async with AsyncSessionLocal() as session:
+        stored = (await session.execute(
+            select(models.ClaudeUsageScan).where(models.ClaudeUsageScan.id == 1)
+        )).scalar_one_or_none()
+        # Until the host job's first push there is no stored scan, and every
+        # day comes from the history tables.
+        scan = payload_to_scan(stored.payload) if stored else empty_scan()
+
+        result = await session.execute(select(models.ClaudeUsageDay))
+        db_rows = result.scalars().all()
+
+        restored_dates = [row.date for row in db_rows if row.date not in scan["days"]]
+        breakdown_rows = []
+        if restored_dates:
+            bres = await session.execute(
+                select(models.ClaudeUsageBreakdownDay).where(
+                    models.ClaudeUsageBreakdownDay.date.in_(restored_dates)
+                )
+            )
+            breakdown_rows = bres.scalars().all()
+
+    home_users = scan["home_users"]
+    if stored is None:
+        home_users = _home_users_in_history({r.name for r in breakdown_rows if r.kind == "project"})
+    merged_days, models_agg, projects = _merge_history(scan, db_rows, breakdown_rows)
+    result_data = _build_result(merged_days, models_agg, projects, home_users)
     await cache.set("claude:usage", result_data, ttl=CACHE_TTL)
     return result_data
 
 
-@router.post("/snapshot", dependencies=[Depends(require_auth)])
-async def claude_snapshot():
-    """Persist current JSONL usage data to DB so history survives JSONL pruning."""
-    count = await _do_snapshot()
-    return {"ok": True, "days_upserted": count}
+# ── the host job's push ──────────────────────────────────────────────────────
+
+_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def _check_dates(days: dict) -> dict:
+    for d in days:
+        if not _DATE_RE.match(d):
+            raise ValueError(f"not a YYYY-MM-DD date: {d!r}")
+    return days
+
+
+class _Counts(BaseModel):
+    """Counts and nothing else: an unknown field is refused, so a push cannot
+    carry transcript text into the database."""
+    model_config = ConfigDict(extra="forbid")
+
+    tokens: int = Field(ge=0)
+    cost_cents: float = Field(ge=0)
+    sessions: int = Field(ge=0)
+
+
+class _ModelScan(_Counts):
+    last_active: Optional[str] = None
+    days: dict[str, _Counts]
+
+    _dates = field_validator("days")(_check_dates)
+
+
+class _ProjectScan(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    tokens: int = Field(ge=0)
+    cost_cents: float = Field(ge=0)
+    days: dict[str, _Counts]
+
+    _dates = field_validator("days")(_check_dates)
+
+
+class _ProjectSessions(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    projects: list[str] = Field(min_length=1)
+    sessions: int = Field(ge=0)
+
+
+class UsageScan(BaseModel):
+    """What app/claude_usage_scan.py `scan_to_payload` builds."""
+    model_config = ConfigDict(extra="forbid")
+
+    version: int
+    generated_at: str = Field(max_length=40)
+    home_users: list[str]
+    days: dict[str, _Counts] = Field(min_length=1)  # an empty scan would wipe the section
+    models: dict[str, _ModelScan]
+    projects: dict[str, _ProjectScan]
+    project_sessions: list[_ProjectSessions]
+
+    _dates = field_validator("days")(_check_dates)
+
+
+@router.post("/usage", dependencies=[Depends(_verify_health_ingest_key)])
+async def receive_usage_scan(body: UsageScan):
+    """Store the host job's scan and add its days to the history tables."""
+    if body.version != SCAN_VERSION:
+        raise HTTPException(
+            status_code=409,
+            detail=f"scan version {body.version}, this server takes {SCAN_VERSION}: "
+                   "reinstall the host job from the deployed commit",
+        )
+
+    payload = body.model_dump()
+    now_iso = datetime.now(timezone.utc).isoformat()
+    day_rows, breakdown_rows = _snapshot_rows(payload_to_scan(payload), now_iso)
+
+    async with AsyncSessionLocal() as session:
+        sstmt = pg_insert(models.ClaudeUsageScan).values(id=1, payload=payload, received_at=now_iso)
+        sstmt = sstmt.on_conflict_do_update(
+            index_elements=["id"],
+            set_={"payload": sstmt.excluded.payload, "received_at": sstmt.excluded.received_at},
+        )
+        await session.execute(sstmt)
+
+        stmt = pg_insert(models.ClaudeUsageDay)
+        stmt = stmt.on_conflict_do_update(
+            index_elements=["date"],
+            set_={
+                "tokens": stmt.excluded.tokens,
+                "cost_cents": stmt.excluded.cost_cents,
+                "sessions": stmt.excluded.sessions,
+                "snapshotted_at": stmt.excluded.snapshotted_at,
+            },
+        )
+        await session.execute(stmt, day_rows)
+        if breakdown_rows:
+            bstmt = pg_insert(models.ClaudeUsageBreakdownDay)
+            bstmt = bstmt.on_conflict_do_update(
+                index_elements=["date", "kind", "name"],
+                set_={
+                    "tokens": bstmt.excluded.tokens,
+                    "cost_cents": bstmt.excluded.cost_cents,
+                    "sessions": bstmt.excluded.sessions,
+                    "snapshotted_at": bstmt.excluded.snapshotted_at,
+                },
+            )
+            await session.execute(bstmt, breakdown_rows)
+        await session.commit()
+
+    # Bust cache so next GET reflects the new scan
+    await cache.delete("claude:usage")
+    return {"ok": True, "days": len(day_rows), "breakdown_rows": len(breakdown_rows)}

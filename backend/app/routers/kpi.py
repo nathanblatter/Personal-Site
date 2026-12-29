@@ -13,7 +13,6 @@ import asyncpg
 from datetime import date as date_type, datetime, time as time_type, timezone
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Optional
-from urllib.parse import urlparse, urlunparse
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Header, Form, Request
@@ -21,6 +20,7 @@ from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 
 from app.auth import api_key_matches
+from app.pg_bootstrap import open_pool
 from app import imessage_service
 
 log = logging.getLogger("kpi")
@@ -132,18 +132,7 @@ async def init_kpi_db() -> None:
         "DATABASE_URL_KPI",
         "postgresql://postgres:postgres@host.docker.internal:5432/kpi",
     )
-    # Connect to postgres DB to create kpi database if needed
-    parsed = urlparse(kpi_url)
-    admin_url = urlunparse(parsed._replace(path="/postgres"))
-    conn = await asyncpg.connect(admin_url)
-    try:
-        exists = await conn.fetchval("SELECT 1 FROM pg_database WHERE datname = 'kpi'")
-        if not exists:
-            await conn.execute("CREATE DATABASE kpi")
-    finally:
-        await conn.close()
-
-    _KPI_POOL = await asyncpg.create_pool(kpi_url)
+    _KPI_POOL = await open_pool(kpi_url, "kpi")
     async with _KPI_POOL.acquire() as conn:
         await conn.execute(_CREATE_TABLE)
         await conn.execute(_CREATE_FUNCTION)

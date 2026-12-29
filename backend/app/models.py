@@ -666,6 +666,20 @@ class ClaudeUsageBreakdownDay(Base):
     snapshotted_at = Column(String, nullable=False)
 
 
+class ClaudeUsageScan(Base):
+    """The latest scan pushed by the host job (app/claude_usage_scan.py), one
+    row. Counts only. Kept whole because the daily tables round cents and
+    cannot say how many distinct sessions a project had across days.
+
+    JSON, not JSONB, on purpose: JSONB reorders object keys, and the order the
+    floats are added in decides the last digit of a cost."""
+    __tablename__ = "claude_usage_scan"
+
+    id = Column(Integer, primary_key=True, autoincrement=False)  # always 1
+    payload = Column(JSON, nullable=False)
+    received_at = Column(String, nullable=False)
+
+
 # ══════════════════════════════════════════════════════════════════════════════
 # Consulting CRM
 # ══════════════════════════════════════════════════════════════════════════════

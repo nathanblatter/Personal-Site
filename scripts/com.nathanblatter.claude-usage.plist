@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
+  "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Claude usage counts for the /about page, pushed from the Mac mini.
+
+  The api container cannot read the Claude transcripts. This job scans
+  ~/.claude/projects and ~/.claude-laptop/projects on the host and POSTs counts
+  (tokens, cost, sessions per day / model / project label; no text, no session
+  ids) to POST /api/v1/claude/usage.
+
+  The program is backend/app/claude_usage_scan.py, the same file the api
+  imports, copied to ~/bin. Install or update, from the deployed commit:
+
+    git -C ~/dev/Personal-Site fetch origin
+    git -C ~/dev/Personal-Site show origin/main:backend/app/claude_usage_scan.py > ~/bin/claude-usage-push.py
+    chmod 755 ~/bin/claude-usage-push.py
+    /usr/bin/python3 ~/bin/claude-usage-push.py        # first push; prints "pushed N days ... HTTP 200"
+    git -C ~/dev/Personal-Site show origin/main:scripts/com.nathanblatter.claude-usage.plist > ~/Library/LaunchAgents/com.nathanblatter.claude-usage.plist
+    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.nathanblatter.claude-usage.plist
+
+  After a change to SCAN_VERSION the api answers 409 to the old copy (see
+  /tmp/claude-usage-push.log): repeat the first three lines.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.nathanblatter.claude-usage</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/bin/python3</string>
+    <string>/Users/nathanblatter/bin/claude-usage-push.py</string>
+  </array>
+
+  <!-- Every 30 minutes, and at login (the mini restarts weekly). A push that
+       fails is simply retried at the next interval; the site keeps the last
+       numbers it was given. -->
+  <key>StartInterval</key>
+  <integer>1800</integer>
+  <key>RunAtLoad</key>
+  <true/>
+
+  <!-- The key (HEALTH_INGEST_API_KEY) is read by the script from
+       ~/.config/deep-work.env, the same file the deep-work job uses. No
+       credentials live in this plist. -->
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>TZ</key>
+    <string>America/Denver</string>
+  </dict>
+
+  <key>StandardOutPath</key>
+  <string>/tmp/claude-usage-push.log</string>
+
+  <key>StandardErrorPath</key>
+  <string>/tmp/claude-usage-push.log</string>
+</dict>
+</plist>

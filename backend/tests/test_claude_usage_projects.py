@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 
 import pytest
 
+from app import claude_usage_scan
 from app.routers import claude_usage as cu
 
 SESSION = "0b0b0b0b-1111-2222-3333-444444444444"
@@ -29,9 +30,18 @@ def _write(path, session, output_tokens, day=None):
 
 @pytest.fixture
 def data_dir(tmp_path, monkeypatch):
-    monkeypatch.setattr(cu, "CLAUDE_DATA_DIRS", [tmp_path])
     monkeypatch.setattr(cu, "PROJECT_LABELS", {})
+    monkeypatch.setattr(_DIRS, "dirs", [tmp_path])
     return tmp_path
+
+
+class _DIRS:
+    dirs: list = []
+
+
+def _scan():
+    """What the host job scans (the api itself no longer reads transcripts)."""
+    return claude_usage_scan.scan_jsonl(_DIRS.dirs, cu.LOCAL_TZ)
 
 
 def _names(result):
@@ -39,7 +49,7 @@ def _names(result):
 
 
 def _scan_and_build():
-    scan = cu._scan_jsonl()
+    scan = _scan()
     return scan, cu._build_result(scan["days"], scan["models"], scan["projects"], scan["home_users"])
 
 
@@ -131,7 +141,7 @@ def test_labels_saved_by_the_old_rule_are_cleaned_when_history_is_restored(data_
     """Rows restored from claude_usage_breakdown_days keep the labels they were
     saved with: `subagents`, `wf_*`, the bare account name, `<account>-<project>`."""
     _write(data_dir / "-Users-me-dev-My-App" / "a.jsonl", "s1", 10)
-    scan = cu._scan_jsonl()
+    scan = _scan()
     projects = scan["projects"]
 
     def restored(tokens):
