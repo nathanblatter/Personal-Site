@@ -1,0 +1,109 @@
+name: PR checks
+
+# The deploy's gates (deploy.yml), run on a pull request before it merges:
+# eslint, tsc + vite build, the image import smoke-checks, and pytest inside
+# the built api image. No rollout, no seed, no secrets.
+#
+# This repo is public and its self-hosted runner is a home machine, so every
+# job here runs on a GitHub-hosted runner. Keep it that way: never `self-hosted`
+# and never `pull_request_target` in this file. A fork's pull request then runs
+# on GitHub's machine with a read-only token and nothing else.
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-checks-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: eslint
+        run: |
+          cd frontend && npm ci
+          npm run lint
+
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Typecheck + build
+        run: |
+          cd frontend && npm ci
+          npm run build   # tsc -b && vite build
+
+      # The api image copies frontend/dist, so the pytest job builds from this.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: frontend-dist
+          path: frontend/dist
+          if-no-files-found: error
+          retention-days: 1
+
+  pytest:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: frontend-dist
+          path: frontend/dist
+
+      # Same Dockerfile and build context as the deploy, so Python, the pinned
+      # requirements and tectonic are the ones prod gets.
+      - name: Build api image
+        run: docker build -f backend/Dockerfile -t backend-api:latest .
+
+      - name: Import smoke-check (api)
+        run: docker run --rm backend-api:latest python -c "import app.main"
+
+      - name: pytest inside the api image
+        run: |
+          docker run --rm -v "$GITHUB_WORKSPACE/backend:/src:ro" -w /src backend-api:latest \
+            sh -c "pip install -q -r requirements-dev.txt && python -m pytest -q tests"
+
+  worker-image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Build worker image
+        run: docker build -f backend/Dockerfile.worker -t backend-worker:latest .
+
+      - name: Import smoke-check (worker)
+        run: docker run --rm backend-worker:latest python -c "import app.journal_worker"
