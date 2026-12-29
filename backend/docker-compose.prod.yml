@@ -21,10 +21,9 @@ services:
       MINIO_ENDPOINT: docker-services-minio-1:9000
       MINIO_BUCKET: portfolio
       TZ: America/Denver
-      CLAUDE_DATA_DIRS: /claude_data_mini,/claude_data_laptop
-    volumes:
-      - /Users/nathanblatter/.claude/projects:/claude_data_mini:ro
-      - /Users/nathanblatter/.claude-laptop/projects:/claude_data_laptop:ro
+    # No volumes, on purpose: this container faces the internet. The Claude usage
+    # numbers on /about arrive as counts from a job on the host
+    # (scripts/com.nathanblatter.claude-usage.plist); the transcripts are not mounted.
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/v1/status/healthz')"]

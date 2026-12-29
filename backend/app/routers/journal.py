@@ -23,7 +23,7 @@ import os
 import uuid
 from datetime import date as date_type, datetime, timedelta, timezone
 from typing import Optional
-from urllib.parse import urlparse, urlunparse
+from urllib.parse import urlparse
 from zoneinfo import ZoneInfo
 
 import asyncpg
@@ -33,6 +33,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 
 from app import journal_versions, vocab_service
 from app.auth import require_auth
+from app.pg_bootstrap import open_pool
 from app.routers.storage import get_s3_client, ensure_bucket, MINIO_BUCKET
 
 log = logging.getLogger("journal")
@@ -155,19 +156,7 @@ async def init_journal_db() -> None:
     """Create the `journal` database if missing, open the pool, run idempotent DDL."""
     global _JOURNAL_POOL
     dsn = journal_dsn()
-    parsed = urlparse(dsn)
-    admin_url = urlunparse(parsed._replace(path="/postgres"))
-    db_name = parsed.path.lstrip("/") or "journal"
-
-    conn = await asyncpg.connect(admin_url)
-    try:
-        exists = await conn.fetchval("SELECT 1 FROM pg_database WHERE datname = $1", db_name)
-        if not exists:
-            await conn.execute(f'CREATE DATABASE "{db_name}"')
-    finally:
-        await conn.close()
-
-    _JOURNAL_POOL = await asyncpg.create_pool(dsn)
+    _JOURNAL_POOL = await open_pool(dsn, "journal")
     async with _JOURNAL_POOL.acquire() as c:
         await c.execute(_CREATE_ENTRIES)
         await c.execute(_CREATE_RECORDINGS)
@@ -201,7 +190,7 @@ async def init_journal_db() -> None:
         await c.execute(_CREATE_UPDATED_AT_FN)
         await c.execute(_DROP_ENTRIES_TRIGGER)
         await c.execute(_CREATE_ENTRIES_TRIGGER)
-    log.info("journal DB ready (%s)", db_name)
+    log.info("journal DB ready (%s)", urlparse(dsn).path.lstrip("/") or "journal")
 
 
 async def close_journal_db() -> None:

@@ -50,6 +50,7 @@ KEYED_ROUTES = {
     ("POST", "/api/spiritual/plan/read"): "HEALTH_INGEST_API_KEY",
     ("POST", "/api/timelock/{name}"): "HEALTH_INGEST_API_KEY",
     ("PUT", "/api/timelock/{name}"): "TIMELOCK_ADMIN_API_KEY",
+    ("POST", "/api/v1/claude/usage"): "HEALTH_INGEST_API_KEY",  # the host's usage counts
 }
 
 
