@@ -1,7 +1,7 @@
 import logging
 import time
 from typing import Optional
-from fastapi import APIRouter, Header, HTTPException, Response
+from fastapi import APIRouter, Depends, Header, HTTPException, Response
 from pydantic import BaseModel
 from sqlalchemy import text
 
@@ -34,9 +34,8 @@ class DevStatusPayload(BaseModel):
 @router.post("/dev", status_code=204)
 async def update_dev_status(
     payload: DevStatusPayload,
-    x_api_key: Optional[str] = Header(None),
+    _: None = Depends(_verify_dev_status_key),
 ):
-    _verify_dev_status_key(x_api_key)
     _sources[payload.source] = {
         "last_ping": time.monotonic(),
         "active": payload.active,

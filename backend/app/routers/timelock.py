@@ -1,21 +1,27 @@
 """Time-locked secrets: the Screen Time passcode Nathan gets by text after a wait.
 
-KPI rider, same X-API-KEY as the phone Shortcuts. The flow (Nathan, 2026-11-29):
-if he really needs his apps he can wait 20 minutes; if it's an impulse, the wait
-kills it.
+KPI rider. The flow (Nathan, 2026-11-29): if he really needs his apps he can wait
+20 minutes; if it's an impulse, the wait kills it.
 
 - POST /api/timelock/{name} (the "Unlock Code" Shortcut): starts the countdown, or
-  reports how long is left. It never returns the secret.
+  reports how long is left. It never returns the secret. Key: the phone Shortcuts'
+  X-API-KEY (HEALTH_INGEST_API_KEY).
 - When the delay passes, the supervised `deliver_due()` loop iMessages the secret
   and files a high-priority flightdeck task, "Rotate the Screen Time passcode". A
   used code is burned until an agent rotates it. The next press starts a fresh
   countdown.
 - PUT /api/timelock/{name} {"secret", "delay_minutes"?} sets or rotates the secret.
   That's for setup and is done from the Mac, so the code never sits on the phone.
+  Key: X-API-KEY = TIMELOCK_ADMIN_API_KEY, a separate key that lives only in
+  .env.prod on the Mac mini and is never put in a Shortcut. The phone's key
+  (HEALTH_INGEST_API_KEY) is refused here, so the phone can start a countdown but
+  cannot replace the locked code. TIMELOCK_ADMIN_API_KEY unset = every PUT is 401.
 
-Rotating: generate a new 4-digit code and PUT it. Then on the phone, go to
-Screen Time → Change Screen Time Passcode, using the old code (read it from the
-time_lock row) and the new one. Close the flightdeck task when that's done.
+Rotating: generate a new 4-digit code and PUT it with X-API-KEY set to
+TIMELOCK_ADMIN_API_KEY (read it from ~/deploy/Personal-Site/backend/.env.prod on
+the mini into a shell variable; never print it or the code). Then on the phone,
+go to Screen Time → Change Screen Time Passcode, using the old code (read it from
+the time_lock row) and the new one. Close the flightdeck task when that's done.
 """
 
 from __future__ import annotations
@@ -26,10 +32,11 @@ from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException
 from pydantic import BaseModel, Field
 
 from app import imessage_service
+from app.auth import api_key_matches
 from app.routers import kpi
 
 log = logging.getLogger("timelock")
@@ -105,7 +112,8 @@ async def _file_rotate_task(name: str) -> None:
                         f"The time lock {name!r} texted Nathan his Screen Time passcode, so that code is burned. "
                         "Agents: bring this up at the start of every session until it's done. Nathan asked to be "
                         "peer-pressured into it. Rotation: generate a new random 4-digit code (never show it), "
-                        "PUT /api/timelock/screen-time, then on the phone (iPhone Mirroring) go to Settings, Screen Time, "
+                        "PUT /api/timelock/screen-time with X-API-KEY = TIMELOCK_ADMIN_API_KEY (from .env.prod on "
+                        "the mini; the phone Shortcut key is refused), then on the phone (iPhone Mirroring) go to Settings, Screen Time, "
                         "Change Screen Time Passcode, using the old code from the time_lock row in the KPI DB and the new "
                         "one. See backend/app/routers/timelock.py."),
                 })
@@ -141,8 +149,19 @@ class SetRequest(BaseModel):
     delay_minutes: int = Field(default=20, ge=1, le=24 * 60)
 
 
+def _verify_timelock_admin_key(x_api_key: Optional[str] = Header(None)) -> None:
+    """Setting the code takes TIMELOCK_ADMIN_API_KEY, never the phone Shortcuts' key.
+
+    The second check holds even if someone configures both variables with the same
+    value: a key the phone carries must not be able to replace the locked code.
+    """
+    if not api_key_matches(x_api_key, "TIMELOCK_ADMIN_API_KEY") \
+            or api_key_matches(x_api_key, "HEALTH_INGEST_API_KEY"):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+
+
 @router.put("/{name}")
-async def set_secret(name: str, body: SetRequest, _: None = Depends(kpi._verify_health_ingest_key)):
+async def set_secret(name: str, body: SetRequest, _: None = Depends(_verify_timelock_admin_key)):
     async with kpi._KPI_POOL.acquire() as conn:
         await conn.execute(
             """INSERT INTO time_lock (name, secret, delay_minutes, requested_at, updated_at)

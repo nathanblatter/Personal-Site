@@ -128,10 +128,11 @@ API version pinned to `2026-11-18.endive`, no SDK) + two routes in `routers/crm.
 
 # Time lock (Screen Time passcode)
 
-`backend/app/routers/timelock.py`, at `/api/timelock/{name}`, with the same `X-API-KEY`. Lock name: `screen-time`. Nathan's design (2026-11-29): one press of the "Unlock Code" Shortcut starts a 20-minute countdown. Then the supervised `timelock` loop (every 30 s) iMessages him the code and files a high-priority flightdeck task, "Rotate the Screen Time passcode". A used code is burned, and agents should nag him until it's rotated.
-- `POST` starts the countdown or reports what's left. It never returns the code.
-- `PUT {secret}` sets the code. That's done from the Mac only. Never print the code in chat.
+`backend/app/routers/timelock.py`, at `/api/timelock/{name}`. Lock name: `screen-time`. Nathan's design (2026-11-29): one press of the "Unlock Code" Shortcut starts a 20-minute countdown. Then the supervised `timelock` loop (every 30 s) iMessages him the code and files a high-priority flightdeck task, "Rotate the Screen Time passcode". A used code is burned, and agents should nag him until it's rotated.
+- `POST` starts the countdown or reports what's left. It never returns the code. Key: the Shortcuts' `X-API-KEY` (`HEALTH_INGEST_API_KEY`).
+- `PUT {secret}` sets the code. That's done from the Mac only, with `X-API-KEY` set to `TIMELOCK_ADMIN_API_KEY`: a separate key that lives only in `.env.prod` on the mini. The Shortcut key is refused (401), and so is every PUT while the variable is unset. Never put this key in a Shortcut, and never print it or the code in chat.
 - The table is `time_lock` in the KPI database. Rotation steps are in the module docstring.
+- **Shared-key endpoints fail closed.** Every `X-API-KEY` / `X-KPI-API-KEY` check goes through `app.auth.api_key_matches` (unset or empty variable = 401 for every request, constant-time compare). A new keyed route uses a `Depends` on one of the existing `_verify_*` functions or a new one built on that helper, never `header != os.getenv(...)`. `tests/test_api_key_checks.py` lists every keyed route and fails when one is added without a guard it knows.
 
 # Repo location
 
