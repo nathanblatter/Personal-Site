@@ -1,6 +1,11 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
   "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  No key in this file: the repo is public (portfolio-site-147). The job reads
+  DEV_STATUS_API_KEY from ~/.config/launchd-env/dev-status.env (mode 600, one
+  line: DEV_STATUS_API_KEY=...), the same value as in the api's .env.prod.
+-->
 <plist version="1.0">
 <dict>
   <key>Label</key>
@@ -8,18 +13,13 @@
 
   <key>ProgramArguments</key>
   <array>
-    <string>/bin/bash</string>
-    <string>/Users/nathanblatter/bin/dev-status-laptop.sh</string>
+    <string>/bin/sh</string>
+    <string>-c</string>
+    <string>. /Users/nathanblatter/.config/launchd-env/dev-status.env &amp;&amp; export DEV_STATUS_API_KEY &amp;&amp; exec /bin/bash /Users/nathanblatter/bin/dev-status-laptop.sh</string>
   </array>
 
   <key>StartInterval</key>
   <integer>60</integer>
-
-  <key>EnvironmentVariables</key>
-  <dict>
-    <key>DEV_STATUS_API_KEY</key>
-    <string>2cf12b5ac60ed539eb0e38fa70b9d71dfaacfe3454ee7628de1283c993b1a0b4</string>
-  </dict>
 
   <key>StandardOutPath</key>
   <string>/tmp/dev-status-laptop.log</string>
