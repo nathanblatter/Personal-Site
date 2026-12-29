@@ -7,9 +7,9 @@ services:
     environment:
       # DATABASE_URL (the site database) comes from .env.prod: since 2026-12-04 it is
       # Cloud SQL, reached through the cloudsql-proxy service below. KPI and journal
-      # stay on the mini's Postgres.
-      DATABASE_URL_KPI: postgresql://postgres:postgres@host.docker.internal:5432/kpi
-      DATABASE_URL_JOURNAL: postgresql://postgres:postgres@host.docker.internal:5432/journal
+      # stay on the mini's Postgres; DATABASE_URL_KPI and DATABASE_URL_JOURNAL also come
+      # from .env.prod, as the portfolio_app role that owns only those two databases
+      # (portfolio-site-115). Never write a DSN here: the repo is public.
       STATIC_DIR: /dist
       # Mail goes through email-api (budget, spool, iMessage paging); SMTP_* is the
       # direct-to-postfix fallback if the gateway is unreachable. Key: EMAIL_API_KEY in .env.prod.
@@ -58,7 +58,7 @@ services:
     image: backend-worker:latest
     env_file: .env.prod
     environment:
-      DATABASE_URL_JOURNAL: postgresql://postgres:postgres@host.docker.internal:5432/journal
+      # DATABASE_URL_JOURNAL comes from .env.prod (portfolio_app role).
       REDIS_URL: redis://host.docker.internal:6379
       MINIO_ENDPOINT: docker-services-minio-1:9000
       MINIO_BUCKET: portfolio
