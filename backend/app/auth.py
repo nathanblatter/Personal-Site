@@ -1,6 +1,6 @@
-import hmac
 import logging
 import os
+import secrets
 import jwt
 from datetime import datetime, timedelta, timezone
 from fastapi import Cookie, HTTPException, status
@@ -49,7 +49,7 @@ def api_key_matches(provided: str | None, env_name: str) -> bool:
         return False
     if not provided:
         return False
-    return hmac.compare_digest(provided.encode(), expected.encode())
+    return secrets.compare_digest(provided.encode(), expected.encode())
 
 
 def _session_claims(token: str | None) -> dict | None:
