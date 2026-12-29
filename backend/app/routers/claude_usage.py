@@ -185,8 +185,9 @@ def _build_result(
             }
             for k, v in models_agg.items()
         ],
-        key=lambda x: x["cost_cents"],
-        reverse=True,
+        # Tokens, then name, break cost ties so the order never depends on
+        # directory listing order (portfolio-site-146).
+        key=lambda x: (-x["cost_cents"], -x["tokens"], x["name"]),
     )
 
     # Weekly buckets covering the trailing ~12 weeks, used to build a per-
@@ -244,7 +245,9 @@ def _build_result(
             "sparkline": sparkline,
         })
 
-    projects_list = sorted(projects_full, key=lambda x: x["cost_cents"], reverse=True)[:6]
+    projects_list = sorted(
+        projects_full, key=lambda x: (-x["cost_cents"], -x["tokens"], x["name"])
+    )[:6]
     most_active_project = projects_list[0]["name"] if projects_list else None
 
     return {
